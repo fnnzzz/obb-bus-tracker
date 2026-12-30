@@ -1,4 +1,4 @@
-import { ArrowPathIcon, ClockIcon } from "@heroicons/react/20/solid";
+import { ArrowPathIcon } from "@heroicons/react/20/solid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Trip from "./Trip";
 
@@ -27,29 +27,79 @@ const fromHomeRoutes = [
     value: "rodaun_bus-liesing",
     second: "kaiser-liesing",
     stops: ["Rodaun", "Franz-Josef"],
+    kind: "bus",
   },
-  { name: "🚉 Rodaun → Hietzing", value: "rodaun_tram-hietzing" },
-  { name: "🚆 Liesing Bhf → Hauptbahnhof", value: "liesing_bhf-hauptbahnhof" },
+  { name: "🚉 Rodaun → Hietzing", value: "rodaun_tram-hietzing", kind: "tram" },
+  {
+    name: "🚆 Liesing Bhf → Hauptbahnhof",
+    value: "liesing_bhf-hauptbahnhof",
+    kind: "train",
+  },
   {
     name: "🚆 Pdorf Bhf → Hauptbahnhof",
     value: "perchtoldsdorf_bhf-hauptbahnhof",
+    kind: "train",
   },
-  { name: "🚍 Rodaun → Spitalskirche", value: "rodaun_bus-spitalskirche" },
-  { name: "🚍 Rodaun → Atzgersdorf", value: "rodaun_bus-atzgersdorf" },
+  {
+    name: "🚍 Rodaun → Spitalskirche",
+    value: "rodaun_bus-spitalskirche",
+    kind: "bus",
+  },
+  {
+    name: "🚍 Rodaun → Atzgersdorf",
+    value: "rodaun_bus-atzgersdorf",
+    kind: "bus",
+  },
 ];
 
 const toHomeRoutes = [
-  { name: "🚍 Liesing → Rodaun", value: "liesing-rodaun_bus" },
-  { name: "🚉 Westbahnhof → Rodaun", value: "westbahnhof-rodaun_tram" },
-  { name: "🚍 Spitalskirche → Liesing", value: "spitalskirche-liesing" },
-  { name: "🚆 Hauptbahnhof → Liesing Bhf", value: "hauptbahnhof-liesing_bhf" },
-  { name: "🚆 Prater Bhf → Liesing Bhf", value: "prater_bhf-liesing_bhf" },
-  { name: "🚆 Meidling Bhf → Pdorf Bhf", value: "meidling-pdorf" },
-  { name: "🚆 Meidling Bhf → Atzgersdorf Bhf", value: "meidling-atzgesdorf" },
-  { name: "🚉 Hietzing → Rodaun", value: "hietzing-rodaun_tram" },
-  { name: "🚍 Liesing → Spitalskirche", value: "liesing-spitalskirche" },
-  { name: "🚍 Atzgersdorf → Rodaun", value: "atzgersdorf-rodaun_bus" },
-  { name: "🚍 Atzgersdorf → Liesing", value: "atzgersdorf-liesing" },
+  { name: "🚍 Liesing → Rodaun", value: "liesing-rodaun_bus", kind: "bus" },
+  {
+    name: "🚉 Westbahnhof → Rodaun",
+    value: "westbahnhof-rodaun_tram",
+    kind: "tram",
+  },
+  {
+    name: "🚍 Spitalskirche → Liesing",
+    value: "spitalskirche-liesing",
+    kind: "bus",
+  },
+  {
+    name: "🚆 Hauptbahnhof → Liesing Bhf",
+    value: "hauptbahnhof-liesing_bhf",
+    kind: "train",
+  },
+  {
+    name: "🚆 Prater Bhf → Liesing Bhf",
+    value: "prater_bhf-liesing_bhf",
+    kind: "train",
+  },
+  { name: "🚆 Meidling Bhf → Pdorf Bhf", value: "meidling-pdorf", kind: "train" },
+  {
+    name: "🚆 Meidling Bhf → Atzgersdorf Bhf",
+    value: "meidling-atzgesdorf",
+    kind: "train",
+  },
+  { name: "🚉 Hietzing → Rodaun", value: "hietzing-rodaun_tram", kind: "tram" },
+  {
+    name: "🚍 Liesing → Spitalskirche",
+    value: "liesing-spitalskirche",
+    kind: "bus",
+  },
+  {
+    name: "🚍 Atzgersdorf → Rodaun",
+    value: "atzgersdorf-rodaun_bus",
+    kind: "bus",
+  },
+  { name: "🚍 Atzgersdorf → Liesing", value: "atzgersdorf-liesing", kind: "bus" },
+];
+
+// the switch at the bottom: which kind of transport the tab shows
+const kinds = [
+  { key: "all", name: "All", icon: "🧭" },
+  { key: "bus", name: "Buses", icon: "🚍" },
+  { key: "tram", name: "Trams", icon: "🚉" },
+  { key: "train", name: "Trains", icon: "🚆" },
 ];
 
 const mainTabs = [
@@ -228,185 +278,199 @@ const DISTANCE_THRESHOLD_KM = 1;
 
 function Skeletons({ tall }) {
   return (
-    <div role="status" aria-label="Loading" className="grid grid-cols-1 gap-3">
+    <div
+      role="status"
+      aria-label="Loading"
+      className="divide-y divide-gray-700/60 overflow-hidden rounded-2xl bg-gray-800"
+    >
       {[0, 1, 2].map((index) => (
         <div
           key={index}
           className={classNames(
-            "animate-pulse rounded-lg bg-white/10",
-            tall ? "h-32" : "h-24",
+            "flex animate-pulse items-center gap-3 px-3",
+            tall ? "h-32" : "h-[4.25rem]",
           )}
-        />
+        >
+          <div className="h-10 w-11 rounded-lg bg-white/10" />
+          <div className="h-4 flex-1 rounded bg-white/10" />
+          <div className="h-6 w-16 rounded bg-white/10" />
+        </div>
       ))}
     </div>
   );
 }
 
-function TransportBadge({ item, className }) {
+function LineBadge({ item, dim }) {
   const name = extractTransportName(item.pr);
-  return (
-    <dt
-      className={classNames(
-        "rounded font-bold py-3 text-center text-white text-lg whitespace-nowrap",
-        colorMap[name] ?? colorMap["DEFAULT"],
-        className,
-      )}
-    >
-      {name}
-    </dt>
-  );
-}
-
-function DepartureTime({ item }) {
-  const actual = item.rt?.dlt;
   return (
     <span
       className={classNames(
-        "whitespace-nowrap font-medium text-gray-700",
-        isCanceled(item) && "line-through",
+        "flex h-10 min-w-[2.75rem] flex-shrink-0 items-center justify-center rounded-lg px-1 text-base font-bold tabular-nums text-white whitespace-nowrap",
+        colorMap[name] ?? colorMap["DEFAULT"],
+        dim && "opacity-40",
       )}
     >
-      {actual && actual !== item.ti && (
-        <span className="line-through pr-1.5 text-gray-400">{item.ti}</span>
-      )}
-      <span>{actual || item.ti}</span>
+      {name}
     </span>
+  );
+}
+
+// how soon it leaves: the number a glance is for
+function Countdown({ item }) {
+  const canceled = isCanceled(item);
+  const left = minutesLeft(item);
+  return (
+    <p
+      className={classNames(
+        "whitespace-nowrap font-bold tabular-nums",
+        canceled
+          ? "text-sm leading-6 text-red-400"
+          : left < 0
+            ? "text-lg leading-6 min-[360px]:text-xl text-gray-500"
+            : left === 0
+              ? "text-lg leading-6 min-[360px]:text-xl text-amber-300"
+              : "text-lg leading-6 min-[360px]:text-xl text-white",
+      )}
+    >
+      {countdownLabel(item)}
+    </p>
+  );
+}
+
+// the clock time it really leaves at; `planned` adds the timetable one when late
+function Clock({ item, planned }) {
+  const canceled = isCanceled(item);
+  const gone = !canceled && minutesLeft(item) < 0;
+  const time = item.rt?.dlt || item.ti;
+  const late = time !== item.ti;
+  return (
+    <p className="whitespace-nowrap text-sm font-medium tabular-nums leading-5">
+      {planned && late && !canceled && (
+        <span className="pr-1.5 text-gray-500 line-through">{item.ti}</span>
+      )}
+      <span
+        className={classNames(
+          canceled && "line-through",
+          canceled || gone
+            ? "text-gray-500"
+            : late
+              ? "text-red-400"
+              : "text-gray-300",
+        )}
+      >
+        {time}
+      </span>
+      {item.rt?.dlm && !canceled ? (
+        <span
+          aria-label={`${item.rt.dlm} min late`}
+          className={classNames(
+            "pl-1 text-xs font-bold",
+            gone ? "text-gray-500" : "text-red-400",
+          )}
+        >
+          +{item.rt.dlm}
+        </span>
+      ) : null}
+    </p>
   );
 }
 
 function Platform({ item }) {
   if (!item.tr) return null;
   return (
-    <span className="ml-1.5 inline-block px-1 py-px rounded-sm text-[8px] uppercase tracking-wider font-bold text-white align-middle bg-gray-400">
-      Pl.{item.tr}
+    <span className="flex-shrink-0 rounded bg-gray-600 px-1.5 py-px text-[11px] font-bold text-gray-100">
+      Pl. {item.tr}
     </span>
   );
 }
 
-// the card for a journey from a single stop
+// the row for a journey from a single stop
 function SingleStop({ item }) {
   const canceled = isCanceled(item);
+  const arrival = canceled ? "" : arrivalTime(item);
   return (
-    <div className="flex justify-between items-center">
-      <TransportBadge item={item} className="w-[70px]" />
-      <dd className="text-right">
-        <span className="text-2xl font-semibold text-gray-800">
-          {canceled ? "—" : countdownLabel(item)}
-        </span>
-        <p>
-          <span className="text-xl">
-            <DepartureTime item={item} />
-          </span>
-          {item.rt?.dlm ? (
-            <span className="text-red-600 flex justify-end items-baseline text-sm text-right font-semibold">
-              <ClockIcon
-                className="mr-1 h-5 w-5 flex-shrink-0 self-center text-red-500"
-                aria-hidden="true"
-              />
-              {item.rt.dlm + " min delay"}
-            </span>
-          ) : null}
-          {canceled && (
-            <span className="text-red-600 flex justify-end items-baseline text-sm text-right font-semibold">
-              Canceled
-            </span>
-          )}
-          {!canceled && item.lastStop && (
-            <span className="block text-sm text-gray-600 mt-1">
-              → at {arrivalTime(item)} {stopName(item)}
-              <Platform item={item} />
-            </span>
-          )}
-        </p>
-      </dd>
+    <div className="flex items-center gap-3">
+      <LineBadge item={item} dim={canceled} />
+      <div className="min-w-0 flex-1">
+        {item.lastStop && (
+          <p
+            className={classNames(
+              "truncate text-[15px] font-medium",
+              canceled ? "text-gray-500" : "text-gray-100",
+            )}
+          >
+            {stopName(item)}
+          </p>
+        )}
+        {(item.tr || arrival) && (
+          <p className="mt-0.5 flex items-center gap-1.5 text-xs text-gray-400">
+            <Platform item={item} />
+            {arrival && <span className="truncate">arrives {arrival}</span>}
+          </p>
+        )}
+      </div>
+      <div className="flex-shrink-0 text-right">
+        <Countdown item={item} />
+        <Clock item={item} planned />
+      </div>
     </div>
   );
 }
 
-// one stop of a merged card: name, countdown, clock time
-function StopRow({ label, item }) {
-  const canceled = isCanceled(item);
-  const gone = !canceled && minutesLeft(item) < 0;
-  const time = item.rt?.dlt || item.ti;
+// one point of a journey: where, how soon, at what time
+function StopCell({ label, item }) {
   return (
-    <>
-      <span className="min-w-0 truncate text-xs text-gray-500">{label}</span>
-      <span
-        className={classNames(
-          "whitespace-nowrap text-right font-semibold tabular-nums",
-          canceled
-            ? "text-sm text-red-600"
-            : gone
-              ? "text-xl text-gray-400"
-              : "text-xl text-gray-800",
-        )}
-      >
-        {countdownLabel(item)}
-      </span>
-      <span
-        className={classNames(
-          "text-right text-sm font-medium tabular-nums",
-          canceled && "line-through",
-          canceled || gone
-            ? "text-gray-400"
-            : time !== item.ti
-              ? "text-red-600"
-              : "text-gray-700",
-        )}
-      >
-        {time}
-      </span>
-    </>
+    <div className="min-w-0">
+      <p className="truncate text-xs text-gray-400">{label}</p>
+      <Countdown item={item} />
+      <Clock item={item} />
+    </div>
   );
 }
 
-// the same journey seen from two stops; a stop it does not serve has no row
+// The same journey seen from two stops, then where it arrives. Every stop keeps
+// its column, so a stop the bus does not serve is just an empty place.
 function TwoStops({ row, stops }) {
   const main = runningItem(row);
   const canceled = isCanceled(main);
   return (
-    <div className="flex items-start gap-2">
-      <div className="w-16 flex-shrink-0">
-        <TransportBadge
-          item={main}
-          className={classNames("w-16", canceled && "opacity-40")}
-        />
-        {main.rt?.dlm ? (
-          <span className="block text-center text-sm font-semibold text-red-600">
-            +{main.rt.dlm} min
-          </span>
-        ) : null}
-      </div>
-      <dd className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(4.5rem,auto)_2.75rem] items-baseline gap-x-1.5 gap-y-0.5">
-        {[row.first, row.second].map(
-          (item, index) =>
-            item && (
-              <StopRow key={stops[index]} label={stops[index]} item={item} />
-            ),
+    <div className="flex items-center gap-2.5">
+      <LineBadge item={main} dim={canceled} />
+      <div className="grid min-w-0 flex-1 grid-cols-3 gap-x-1.5">
+        {[row.first, row.second].map((item, index) =>
+          item ? (
+            <StopCell key={stops[index]} label={stops[index]} item={item} />
+          ) : (
+            <div key={stops[index]} />
+          ),
         )}
         {!canceled && main.lastStop && (
-          <>
-            <span className="col-span-2 min-w-0 truncate text-sm text-gray-600">
-              → {stopName(main)}
-              <Platform item={main} />
-            </span>
-            <span className="text-right text-sm text-gray-600 tabular-nums">
+          <div className="min-w-0">
+            <p className="truncate text-xs text-gray-400">
+              → {stopName(main).replace(" Bahnhof", "")}
+            </p>
+            <p className="whitespace-nowrap text-lg font-medium leading-6 tabular-nums text-gray-300 min-[360px]:text-xl">
               {arrivalTime(main)}
-            </span>
-          </>
+            </p>
+            {main.tr && (
+              <p className="flex leading-5">
+                <Platform item={main} />
+              </p>
+            )}
+          </div>
         )}
-      </dd>
+      </div>
     </div>
   );
 }
 
 function TrainChips({ item, trains, onSelect }) {
   const matching = getMatchingTrains(arrivalTime(item), trains);
-  // the line stays even when empty, so cards do not jump as trains arrive
+  // the line stays even when empty, so rows do not jump as trains arrive
   return (
     <div
       data-testid="connections"
-      className="mt-2 flex min-h-[24px] flex-wrap gap-1"
+      className="mt-2 grid min-h-[44px] grid-cols-3 gap-1.5"
     >
       {matching.map(({ train, wait }) => {
         const name = extractTransportName(train.pr);
@@ -420,25 +484,28 @@ function TrainChips({ item, trains, onSelect }) {
             onClick={onSelect}
             aria-label={`Show train ${name} at ${time}${tight ? ", tight connection" : ""}`}
             className={classNames(
-              "flex items-center gap-1 rounded px-2 py-1 text-white text-xs font-semibold hover:opacity-90 focus:outline-none focus:ring-2 focus:ring-white/70 cursor-pointer",
+              "flex min-h-[44px] min-w-0 flex-col justify-center rounded-lg px-1.5 text-white active:opacity-80 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70",
               colorMap[name] ?? colorMap["DEFAULT"],
-              tight && "opacity-40",
+              tight && "opacity-50",
             )}
           >
-            <span>{name}</span>
-            <span>
-              {time}
+            <span className="flex items-baseline justify-between gap-0.5 text-xs font-bold leading-5 tabular-nums min-[360px]:text-[13px]">
+              <span>{name}</span>
+              <span>{time}</span>
+            </span>
+            <span className="flex items-center justify-between gap-1 text-[11px] font-medium leading-4 tabular-nums">
+              <span className="truncate">
+                {train.tr ? `Pl. ${train.tr}` : ""}
+              </span>
               {train.rt?.dlm && (
-                <span className="ml-1 px-1 py-[1px] rounded-sm bg-white/90 text-red-600 text-[9px] font-extrabold shadow-sm">
+                <span className="rounded-sm bg-white/90 px-1 text-[10px] font-extrabold text-red-600">
                   +{train.rt.dlm}
                 </span>
               )}
-            </span>
-            {train.tr && (
-              <span className="ml-0.5 px-1 rounded-sm text-[8px] uppercase tracking-wider bg-black/20">
-                Pl.{train.tr}
+              <span className="whitespace-nowrap opacity-90">
+                {wait} min
               </span>
-            )}
+            </span>
           </button>
         );
       })}
@@ -451,6 +518,7 @@ export default function ScheduleList() {
   const tripUrl = process.env.REACT_APP_TRIP_URL;
   const tabs = tripUrl ? [...mainTabs, TRIP_TAB] : mainTabs;
   const [activeTab, setActiveTab] = useState(readTab);
+  const [kind, setKind] = useState("all");
   const [tripOpened, setTripOpened] = useState(false);
   const [located, setLocated] = useState(false);
   const [boards, setBoards] = useState({});
@@ -467,10 +535,11 @@ export default function ScheduleList() {
   const touched = useRef(false);
   const hiddenAt = useRef(null);
 
-  const currentRoutes = useMemo(
-    () => mainTabs.find((tab) => tab.key === activeTab)?.routes || [],
-    [activeTab],
-  );
+  // the cards of the tab that the switch at the bottom lets through
+  const currentRoutes = useMemo(() => {
+    const routes = mainTabs.find((tab) => tab.key === activeTab)?.routes || [];
+    return kind === "all" ? routes : routes.filter((route) => route.kind === kind);
+  }, [activeTab, kind]);
 
   // resolves to what came back for the board, and never rejects
   const request = useCallback((key, count, past) => {
@@ -624,12 +693,16 @@ export default function ScheduleList() {
   };
 
   const showTrains = () => {
-    if (activeTab !== "from-home") {
-      chooseTab("from-home");
-      setTimeout(() => scrollToRoute(TRAINS_ROUTE), 100);
-    } else {
+    const onScreen =
+      activeTab === "from-home" && (kind === "all" || kind === "train");
+    if (onScreen) {
       scrollToRoute(TRAINS_ROUTE);
+      return;
     }
+    // the trains card is on the other tab or switched off: bring it up first
+    if (activeTab !== "from-home") chooseTab("from-home");
+    if (kind !== "all" && kind !== "train") setKind("all");
+    setTimeout(() => scrollToRoute(TRAINS_ROUTE), 100);
   };
 
   useEffect(() => {
@@ -712,13 +785,18 @@ export default function ScheduleList() {
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, [locate, loadShown]);
 
+  const onTrip = activeTab === TRIP_TAB.key;
+
   return (
-    <div className="my-0 mx-auto p-3" style={{ maxWidth: 400 }}>
+    <div
+      className={classNames("my-0 mx-auto p-3", !onTrip && "pb-24")}
+      style={{ maxWidth: 400 }}
+    >
       {/* Tab Navigation */}
-      <div className="mb-4">
+      <div className="mb-3">
         <nav
           aria-label="Tabs"
-          className="flex space-x-2 bg-gray-800 rounded-lg p-1"
+          className="flex space-x-1 bg-gray-800 rounded-xl p-1"
         >
           {tabs.map((tab) => (
             <button
@@ -730,7 +808,7 @@ export default function ScheduleList() {
                   ? "bg-white text-gray-900 shadow-sm"
                   : "text-gray-400 hover:text-white hover:bg-gray-700",
                 // three tabs on a 320 px phone: any wider padding breaks "From Home" in two
-                "rounded-md px-1 py-2.5 text-sm font-medium transition-all duration-200 flex-1 text-center",
+                "rounded-lg px-1 py-3 text-sm font-semibold transition-all duration-200 flex-1 text-center",
               )}
             >
               {tab.name}
@@ -741,12 +819,12 @@ export default function ScheduleList() {
 
       {/* kept mounted so that results survive a look at the timetables */}
       {tripOpened && (
-        <div hidden={activeTab !== TRIP_TAB.key}>
+        <div hidden={!onTrip}>
           <Trip
             url={tripUrl}
             home={HOME_PLACE}
             colors={colorMap}
-            active={activeTab === TRIP_TAB.key}
+            active={onTrip}
           />
         </div>
       )}
@@ -781,30 +859,32 @@ export default function ScheduleList() {
         }
 
         return (
-          <div
+          <section
             key={route.value}
             data-route={route.value}
             ref={(element) => {
               if (element) {
                 routeSectionRefs.current[route.value] = element;
+              } else {
+                delete routeSectionRefs.current[route.value];
               }
             }}
-            className="mb-8"
+            className="mb-4 scroll-mt-2"
           >
             {/* Route Header */}
-            <div className="flex justify-between items-center gap-2 mb-3">
-              <h3 className="text-lg font-semibold text-white py-2 bg-transparent">
+            <div className="flex items-center justify-between gap-2 pl-1">
+              <h3 className="min-w-0 text-[15px] font-semibold leading-5 text-gray-200">
                 {route.name}
               </h3>
               <button
                 type="button"
                 aria-label={`Refresh ${route.name}`}
                 onClick={() => handleRefreshRoute(route)}
-                className="flex-shrink-0 text-gray-400 hover:text-white transition-colors duration-200"
+                className="-mr-1 flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full text-gray-400 active:bg-gray-800 active:text-white"
               >
                 <ArrowPathIcon
                   className={classNames(
-                    "h-6 w-6",
+                    "h-5 w-5",
                     refreshing && "animate-spin",
                   )}
                 />
@@ -819,63 +899,94 @@ export default function ScheduleList() {
                   <button
                     type="button"
                     onClick={() => handleRefreshRoute(route)}
-                    className="mb-3 w-full rounded-lg bg-gray-800 px-4 py-3 text-sm font-medium text-red-300 border border-gray-600"
+                    className="mb-2 min-h-[44px] w-full rounded-xl border border-red-400/40 bg-red-950/40 px-4 py-2.5 text-sm font-medium text-red-300"
                   >
                     {failure}
                   </button>
                 )}
                 {failed.length === 0 && rows.length === 0 && (
-                  <p className="py-3 text-center text-sm text-gray-400">
+                  <p className="rounded-2xl bg-gray-800 py-4 text-center text-sm text-gray-400">
                     No departures
                   </p>
                 )}
-                <dl className="grid grid-cols-1 gap-3">
-                  {rows.slice(0, shown).map((row) => {
-                    const item = runningItem(row);
-                    return (
-                      <div
-                        key={row.id}
-                        data-testid={`departure-${row.id}`}
-                        className={classNames(
-                          "relative overflow-hidden rounded-lg bg-white py-2 shadow",
-                          route.second ? "px-3" : "px-4",
-                        )}
-                      >
-                        {route.second ? (
-                          <TwoStops row={row} stops={route.stops} />
-                        ) : (
-                          <SingleStop item={item} />
-                        )}
-                        {route.value.endsWith("-liesing") &&
-                          item.ati &&
-                          !isCanceled(item) && (
-                            <TrainChips
-                              item={item}
-                              trains={trains}
-                              onSelect={showTrains}
-                            />
+                {rows.length > 0 && (
+                  <ul className="divide-y divide-gray-700/60 overflow-hidden rounded-2xl bg-gray-800">
+                    {rows.slice(0, shown).map((row) => {
+                      const item = runningItem(row);
+                      return (
+                        <li
+                          key={row.id}
+                          data-testid={`departure-${row.id}`}
+                          className="px-3 py-2.5"
+                        >
+                          {route.second ? (
+                            <TwoStops row={row} stops={route.stops} />
+                          ) : (
+                            <SingleStop item={item} />
                           )}
-                      </div>
-                    );
-                  })}
-                </dl>
+                          {route.value.endsWith("-liesing") &&
+                            item.ati &&
+                            !isCanceled(item) && (
+                              <TrainChips
+                                item={item}
+                                trains={trains}
+                                onSelect={showTrains}
+                              />
+                            )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
 
                 {/* Load More Button */}
                 {shown < 15 && hasMore && (
-                  <div className="mt-4">
-                    <button
-                      onClick={() => handleLoadMore(route, shown)}
-                      className="w-full px-6 py-3 bg-gray-800 hover:bg-gray-700 text-white rounded-lg font-medium transition-all duration-200 border border-gray-600 hover:border-gray-500 shadow-sm"
-                    >
-                      More
-                    </button>
-                  </div>
+                  <button
+                    onClick={() => handleLoadMore(route, shown)}
+                    className="mt-2 min-h-[44px] w-full rounded-xl bg-gray-800/60 px-6 py-2.5 text-sm font-semibold text-gray-200 active:bg-gray-700"
+                  >
+                    More
+                  </button>
                 )}
               </>
             )}
-          </div>
+          </section>
         );
       })}
+
+      {/* under the thumb: which kind of transport the tab shows */}
+      {!onTrip && (
+        <nav
+          aria-label="Transport"
+          className="fixed inset-x-0 bottom-0 z-10 border-t border-gray-700/70 bg-gray-900/95 backdrop-blur"
+          style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+        >
+          <div
+            className="mx-auto flex gap-1 px-3 py-2"
+            style={{ maxWidth: 400 }}
+          >
+            {kinds.map((option) => (
+              <button
+                key={option.key}
+                type="button"
+                aria-pressed={kind === option.key}
+                onClick={() => setKind(option.key)}
+                className={classNames(
+                  "flex min-h-[48px] flex-1 flex-col items-center justify-center rounded-xl text-xs font-semibold transition-colors duration-150",
+                  kind === option.key
+                    ? "bg-white text-gray-900"
+                    : "text-gray-400 active:bg-gray-800",
+                )}
+              >
+                <span aria-hidden="true" className="text-base leading-5">
+                  {option.icon}
+                </span>
+                {option.name}
+              </button>
+            ))}
+          </div>
+        </nav>
+      )}
     </div>
   );
 }

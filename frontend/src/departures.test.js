@@ -332,3 +332,108 @@ test("an open page keeps the timetable fresh, a hidden one leaves it alone", asy
   await advance(120000);
   expect(requested().length).toBe(whenHidden);
 });
+
+describe("the transport switch at the bottom", () => {
+  const filter = (name) =>
+    within(screen.getByRole("navigation", { name: "Transport" })).getByRole("button", { name });
+  const headings = () => screen.getAllByRole("heading").map((h) => h.textContent);
+
+  test("shows everything until a kind is chosen", () => {
+    mockBoards({});
+    render(<App />);
+    expect(filter("All")).toHaveAttribute("aria-pressed", "true");
+    expect(headings()).toHaveLength(6);
+  });
+
+  test("Buses leaves only the bus cards, without asking the server again", async () => {
+    mockBoards({
+      "rodaun_bus-liesing": [departure("a", 17)],
+      "rodaun_tram-hietzing": [departure("t", 4, { pr: "Tram 60" })],
+    });
+    render(<App />);
+    await screen.findByTestId("departure-t");
+    const before = requested().length;
+    fireEvent.click(filter("Buses"));
+    expect(filter("Buses")).toHaveAttribute("aria-pressed", "true");
+    expect(filter("All")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("departure-a")).toBeInTheDocument();
+    expect(screen.queryByTestId("departure-t")).not.toBeInTheDocument();
+    expect(headings()).toHaveLength(3);
+    expect(headings().every((name) => /Rodaun/.test(name))).toBe(true);
+    expect(requested().length).toBe(before);
+  });
+
+  test("Trams and Trains show their own cards, All brings everything back", async () => {
+    mockBoards({ "rodaun_tram-hietzing": [departure("t", 4, { pr: "Tram 60" })] });
+    render(<App />);
+    await screen.findByTestId("departure-t");
+    fireEvent.click(filter("Trams"));
+    expect(headings()).toEqual([expect.stringMatching(/Rodaun → Hietzing/)]);
+    expect(screen.getByTestId("departure-t")).toBeInTheDocument();
+    fireEvent.click(filter("Trains"));
+    expect(headings()).toEqual([
+      expect.stringMatching(/Liesing Bhf → Hauptbahnhof/),
+      expect.stringMatching(/Pdorf Bhf → Hauptbahnhof/),
+    ]);
+    fireEvent.click(filter("All"));
+    expect(headings()).toHaveLength(6);
+    expect(screen.getByTestId("departure-t")).toBeInTheDocument();
+  });
+
+  test("the choice stays when the tab changes", () => {
+    mockBoards({});
+    render(<App />);
+    fireEvent.click(filter("Trams"));
+    fireEvent.click(tab("To Home"));
+    expect(filter("Trams")).toHaveAttribute("aria-pressed", "true");
+    expect(headings()).toEqual([
+      expect.stringMatching(/Westbahnhof → Rodaun/),
+      expect.stringMatching(/Hietzing → Rodaun/),
+    ]);
+  });
+
+  test("a card that was off screen loads once the switch brings it up", async () => {
+    window.IntersectionObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    mockBoards({});
+    render(<App />);
+    const asked = () => requested().map((u) => u.searchParams.get("route"));
+    await waitFor(() => expect(asked()).toContain("rodaun_tram-hietzing"));
+    expect(asked()).not.toContain("perchtoldsdorf_bhf-hauptbahnhof");
+    fireEvent.click(filter("Trains"));
+    await waitFor(() => expect(asked()).toContain("perchtoldsdorf_bhf-hauptbahnhof"));
+  });
+
+  test("tapping a train connection shows the trains even when they were filtered out", async () => {
+    const scrolled = jest.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    jest.useFakeTimers();
+    mockBoards({
+      "rodaun_bus-liesing": [departure("a", 5)],
+      "liesing_bhf-hauptbahnhof": [departure("s1", 20, { pr: "S 1", ti: "13:19" })],
+    });
+    render(<App />);
+    await advance(1100);
+    fireEvent.click(filter("Buses"));
+    expect(screen.queryByRole("heading", { name: /Liesing Bhf → Hauptbahnhof/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Show train S1 at 13:19"));
+    await advance(200);
+    expect(filter("All")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("heading", { name: /Liesing Bhf → Hauptbahnhof/ })).toBeInTheDocument();
+    expect(scrolled).toHaveBeenCalled();
+    delete Element.prototype.scrollIntoView;
+  });
+
+  test("is not there on the Trip tab", () => {
+    process.env.REACT_APP_TRIP_URL = "https://trip.example/";
+    mockBoards({});
+    render(<App />);
+    expect(screen.getByRole("navigation", { name: "Transport" })).toBeInTheDocument();
+    fireEvent.click(tab("Trip"));
+    expect(screen.queryByRole("navigation", { name: "Transport" })).not.toBeInTheDocument();
+    delete process.env.REACT_APP_TRIP_URL;
+  });
+});
