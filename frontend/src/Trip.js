@@ -1,0 +1,934 @@
+import {
+  ArrowPathIcon,
+  ArrowRightIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  ExclamationTriangleIcon,
+  HomeIcon,
+  LockClosedIcon,
+  MicrophoneIcon,
+  StarIcon,
+} from "@heroicons/react/20/solid";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+const PASS_KEY = "obb.trip.pass";
+// the places last listed by the server, to show before it answers
+const PLACES_KEY = "obb.trip.chips";
+const REQUEST_TIMEOUT_MS = 45000;
+const LOCATE_TIMEOUT_MS = 5000;
+const TAP_MS = 400;
+const MIN_CLIP_MS = 500;
+const MAX_CLIP_MS = 30000;
+// what a request header can carry
+const PASSPHRASE = /^[\x20-\x7e]+$/;
+// the area the server accepts as a starting point
+const inArea = ({ latitude, longitude }) => latitude >= 46.5 && latitude <= 49.1 && longitude >= 14.5 && longitude <= 17.2;
+
+const GENERIC_ERROR = "Something went wrong, try again.";
+const ERRORS = {
+  auth: "Wrong passphrase, enter it again.",
+  no_place: "Couldn't find that place, try another name.",
+  budget: "This month's AI budget is used up. The places above still work.",
+  busy: "The service is busy, try again.",
+  routing: "Couldn't get journeys, try again.",
+  not_configured: "Voice isn't set up yet. The places above still work.",
+};
+const UBAHN = { U1: "bg-red-600", U2: "bg-purple-600", U3: "bg-orange-600", U4: "bg-green-600", U6: "bg-yellow-800" };
+// a line the app has no colour for still shows what kind of vehicle it is
+const KIND = { tram: "bg-red-600", bus: "bg-blue-800", sbahn: "bg-blue-600", train: "bg-slate-700" };
+// how often "leave in N min" is brought up to date
+const TICK_MS = 20000;
+// further away than this, the clock time says more than a countdown
+const COUNTDOWN_MAX_MIN = 90;
+
+const clock = new Intl.DateTimeFormat("de-AT", { timeZone: "Europe/Vienna", hour: "2-digit", minute: "2-digit" });
+// a leg without a time shows none, rather than breaking the card
+const time = (iso) => (Number.isNaN(Date.parse(iso)) ? "" : clock.format(new Date(iso)));
+const samePoint = (a, b) => a.lat === b.lat && a.lon === b.lon;
+const duration = (minutes) =>
+  minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
+const changesText = (changes) => (changes ? `${changes} ${changes === 1 ? "change" : "changes"}` : "direct");
+// whole wall-clock minutes until then, negative once it has passed
+const minutesUntil = (iso, now) => Math.floor(Date.parse(iso) / 60000) - Math.floor(now / 60000);
+
+function stored(key) {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function store(key, value) {
+  try {
+    if (value === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, value);
+  } catch {
+    // not remembered, nothing else breaks
+  }
+}
+
+function storedPlaces() {
+  try {
+    const places = JSON.parse(stored(PLACES_KEY));
+    return Array.isArray(places) ? places : [];
+  } catch {
+    return [];
+  }
+}
+
+// null when there is no position to be had; also when the permission prompt is ignored
+function currentPosition() {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) {
+      resolve(null);
+      return;
+    }
+    const timer = setTimeout(() => resolve(null), LOCATE_TIMEOUT_MS + 1000);
+    const done = (value) => {
+      clearTimeout(timer);
+      resolve(value);
+    };
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => done(inArea(coords) ? { lat: coords.latitude, lon: coords.longitude } : null),
+      () => done(null),
+      { enableHighAccuracy: false, maximumAge: 60000, timeout: LOCATE_TIMEOUT_MS },
+    );
+  });
+}
+
+// Press and hold records and sends on release. A short tap records until the next tap.
+function useRecorder(onClip) {
+  const [state, setState] = useState("idle");
+  const [note, setNote] = useState(null);
+  // "hold" sends on release, "tap" on the next tap; the button says which
+  const [mode, setMode] = useState("hold");
+  const session = useRef(null);
+  const deliver = useRef(onClip);
+  deliver.current = onClip;
+
+  const finish = useCallback((send) => {
+    const current = session.current;
+    if (!current) return;
+    session.current = null;
+    clearTimeout(current.timer);
+    setState("idle");
+    // still waiting for the microphone: it is released as soon as it arrives
+    if (!current.recorder) return;
+    current.send = send && Date.now() - current.startedAt >= MIN_CLIP_MS;
+    if (send && !current.send) setNote("Too short");
+    current.recorder.stop();
+  }, []);
+
+  const start = useCallback(async () => {
+    const current = { pressedAt: Date.now(), held: true };
+    session.current = current;
+    setNote(null);
+    setMode("hold");
+    setState("requesting");
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      if (session.current === current) {
+        session.current = null;
+        setState("idle");
+        setNote("Microphone blocked, type instead.");
+      }
+      return;
+    }
+    const release = () => stream.getTracks().forEach((track) => track.stop());
+    if (session.current !== current) {
+      release();
+      return;
+    }
+    try {
+      const chunks = [];
+      const type = ["audio/webm", "audio/mp4"].find((name) => window.MediaRecorder.isTypeSupported?.(name));
+      const recorder = new window.MediaRecorder(stream, type ? { mimeType: type } : undefined);
+      recorder.ondataavailable = (event) => chunks.push(event.data);
+      recorder.onstop = () => {
+        release();
+        // not stopped from here: a call or another app took the microphone
+        if (session.current === current) {
+          clearTimeout(current.timer);
+          session.current = null;
+          setState("idle");
+          setNote("Recording stopped, try again.");
+          return;
+        }
+        if (current.send) deliver.current(new Blob(chunks, { type: recorder.mimeType }), recorder.mimeType);
+      };
+      recorder.start();
+      current.recorder = recorder;
+      current.startedAt = Date.now();
+      current.timer = setTimeout(() => finish(true), MAX_CLIP_MS);
+      setState("recording");
+      navigator.vibrate?.(15);
+    } catch {
+      release();
+      session.current = null;
+      setState("idle");
+      setNote("Couldn't record, type instead.");
+    }
+  }, [finish]);
+
+  const press = useCallback(() => {
+    if (session.current) finish(true); // the second tap: stop, or give up waiting
+    else start();
+  }, [finish, start]);
+
+  const lift = useCallback(() => {
+    const current = session.current;
+    if (!current?.held) return;
+    current.held = false;
+    if (Date.now() - current.pressedAt < TAP_MS) {
+      setMode("tap"); // keeps going
+      return;
+    }
+    if (current.recorder) finish(true);
+    else {
+      finish(false);
+      setNote("Hold again");
+    }
+  }, [finish]);
+
+  // the browser took the pointer away; after a normal release there is nothing held
+  const lost = useCallback(() => {
+    if (session.current?.held) finish(false);
+  }, [finish]);
+
+  const toggle = useCallback(() => {
+    press();
+    if (session.current) {
+      session.current.held = false;
+      setMode("tap");
+    }
+  }, [press]);
+
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState !== "visible") finish(false);
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      finish(false);
+    };
+  }, [finish]);
+
+  const discard = useCallback(() => finish(false), [finish]);
+
+  return { state, note, mode, press, lift, lost, toggle, discard };
+}
+
+// re-renders while there is something on screen that counts down
+function useNow(watched) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!watched) return undefined;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), TICK_MS);
+    return () => clearInterval(timer);
+  }, [watched]);
+  return now;
+}
+
+function LineBadge({ leg, colors }) {
+  return (
+    <span
+      className={`whitespace-nowrap rounded px-1.5 py-0.5 text-xs font-bold text-white ${
+        colors[leg.line] || UBAHN[leg.line] || KIND[leg.kind] || colors.DEFAULT
+      }`}
+    >
+      {leg.line || leg.kind}
+    </span>
+  );
+}
+
+// what the family asks at the door: how long until we have to go
+function Countdown({ journey, now }) {
+  if (journey.cancelled) {
+    return <span className="rounded bg-red-100 px-1.5 py-0.5 text-xs font-bold text-red-700">Cancelled</span>;
+  }
+  const left = minutesUntil(journey.departAt, now);
+  if (Math.abs(left) > COUNTDOWN_MAX_MIN) return null;
+  if (left < 0) return <span className="text-xs font-semibold text-gray-500">{`Left ${-left} min ago`}</span>;
+  return (
+    <span
+      className={`whitespace-nowrap rounded px-1.5 py-0.5 text-xs font-bold ${
+        left <= 2 ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"
+      }`}
+    >
+      {left === 0 ? "Leave now" : `Leave in ${left} min`}
+    </span>
+  );
+}
+
+function Journey({ journey, colors, now }) {
+  const [open, setOpen] = useState(false);
+  const rides = journey.legs.filter((leg) => leg.kind !== "walk");
+  const late = Math.max(0, ...rides.map((leg) => leg.delayMin || 0));
+  const wait = waiting(journey.legs);
+  const faded = journey.cancelled || minutesUntil(journey.departAt, now) < 0;
+  return (
+    <div className={`rounded-lg bg-white text-gray-900 shadow ${faded ? "opacity-70" : ""}`}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="block w-full rounded-lg px-4 py-3 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+      >
+        <span className="flex items-baseline justify-between gap-2">
+          <span className={`text-xl font-semibold tabular-nums ${journey.cancelled ? "line-through" : ""}`}>
+            {time(journey.departAt)} → {time(journey.arriveAt)}
+          </span>
+          <span className="whitespace-nowrap text-base font-semibold">{duration(journey.minutes)}</span>
+        </span>
+        <span className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+          <span className="flex min-w-0 flex-wrap items-center gap-0.5">
+            {rides.length === 0 && <span className="text-xs font-semibold text-gray-600">On foot</span>}
+            {rides.map((leg, index) => (
+              <span key={index} className="flex items-center gap-0.5">
+                {index > 0 && <ChevronRightIcon className="h-3.5 w-3.5 text-gray-400" aria-hidden="true" />}
+                <LineBadge leg={leg} colors={colors} />
+              </span>
+            ))}
+          </span>
+          <Countdown journey={journey} now={now} />
+        </span>
+        <span className="mt-1.5 flex items-center justify-between gap-2 text-xs text-gray-500">
+          <span>
+            {changesText(journey.changes)} <span className="whitespace-nowrap">· walk {journey.walkMinutes} min</span>
+            {wait > 0 && (
+              <>
+                {" "}
+                <span className="whitespace-nowrap">· wait {wait} min</span>
+              </>
+            )}
+            {late > 0 && (
+              <>
+                {" "}
+                <span className="whitespace-nowrap font-semibold text-red-600">· {late} min late</span>
+              </>
+            )}
+          </span>
+          <ChevronDownIcon
+            className={`h-5 w-5 flex-shrink-0 text-gray-400 transition-transform ${open ? "rotate-180" : ""}`}
+            aria-hidden="true"
+          />
+        </span>
+      </button>
+      {open && (
+        <ol className="space-y-2.5 border-t border-gray-100 px-4 py-3 text-sm">
+          {journey.legs.map((leg, index) =>
+            leg.kind === "walk" ? (
+              <li key={index} className="flex gap-3 text-gray-500">
+                <span className="w-11 flex-shrink-0 tabular-nums">{time(leg.departAt)}</span>
+                <span className="min-w-0 break-words">{`Walk ${leg.minutes} min to ${leg.to}`}</span>
+              </li>
+            ) : (
+              <li key={index} className="flex gap-3">
+                <span className="w-11 flex-shrink-0 font-semibold tabular-nums">{time(leg.departAt)}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-baseline gap-2">
+                    <LineBadge leg={leg} colors={colors} />
+                    <span className="min-w-0 break-words">
+                      {leg.from} → {leg.to}
+                    </span>
+                  </span>
+                  <span className="mt-0.5 block text-xs text-gray-500">
+                    {`arrives ${time(leg.arriveAt)} · ${duration(leg.minutes)}`}
+                    {leg.delayMin > 0 && (
+                      <span className="text-red-600">
+                        {" · "}
+                        <span className="font-semibold">+{leg.delayMin}</span>
+                        {" min late"}
+                      </span>
+                    )}
+                  </span>
+                </span>
+              </li>
+            ),
+          )}
+          <li className="flex gap-3 font-semibold">
+            <span className="w-11 flex-shrink-0 tabular-nums">{time(journey.arriveAt)}</span>
+            <span>Arrive</span>
+          </li>
+        </ol>
+      )}
+    </div>
+  );
+}
+
+// two lines can run at the very same times
+const journeyKey = (journey) =>
+  [journey.departAt, journey.arriveAt, ...journey.legs.map((leg) => leg.line)].join("|");
+
+// the journey a block is judged by: the server marks it
+const best = (block) => block.journeys.find((journey) => journey.best) ?? block.journeys[0];
+
+// minutes spent standing between one leg and the next
+const waiting = (legs) =>
+  Math.round(
+    legs.slice(1).reduce((sum, leg, index) => sum + (Math.max(0, Date.parse(leg.departAt) - Date.parse(legs[index].arriveAt)) || 0), 0) / 60000,
+  );
+
+// leave now, in 30 min or in an hour, side by side: the whole decision without scrolling
+function Glance({ blocks, onPick }) {
+  const picks = blocks.map(best);
+  const times = picks.filter((journey) => journey && !journey.cancelled).map((journey) => journey.minutes);
+  const quickest = Math.min(...times);
+  const differ = times.some((minutes) => minutes !== quickest);
+  return (
+    <div role="group" aria-label="Compare" className="mb-5 grid grid-cols-3 gap-2">
+      {blocks.map((block, index) => {
+        const journey = picks[index];
+        return (
+          <button
+            key={block.label}
+            type="button"
+            onClick={() => onPick(index)}
+            className="flex min-w-0 flex-col rounded-xl bg-gray-800 px-2 py-2 text-left hover:bg-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+          >
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">{block.label}</span>
+            {journey ? (
+              <>
+                <span
+                  className={`text-lg font-semibold leading-tight text-white tabular-nums ${
+                    journey.cancelled ? "line-through" : ""
+                  }`}
+                >
+                  {time(journey.departAt)}
+                </span>
+                <span
+                  className={`text-sm font-semibold ${
+                    differ && !journey.cancelled && journey.minutes === quickest ? "text-emerald-400" : "text-gray-200"
+                  }`}
+                >
+                  {duration(journey.minutes)}
+                </span>
+                <span className={`text-xs ${journey.cancelled ? "font-semibold text-red-300" : "text-gray-400"}`}>
+                  {journey.cancelled ? "cancelled" : changesText(journey.changes)}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="text-lg font-semibold leading-tight text-gray-500">—</span>
+                <span className="text-xs text-gray-400">{block.failed ? "not loaded" : "nothing"}</span>
+              </>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function Blocks({ blocks, colors, now }) {
+  const sections = useRef([]);
+  const signature = (journeys) => journeys.map(journeyKey).join();
+  return (
+    <>
+      {blocks.length > 1 && (
+        <Glance
+          blocks={blocks}
+          onPick={(index) => sections.current[index]?.scrollIntoView?.({ behavior: "smooth", block: "start" })}
+        />
+      )}
+      {blocks.map((block, index) => {
+        const previous = blocks[index - 1];
+        const repeated =
+          previous && block.journeys.length > 0 && signature(previous.journeys) === signature(block.journeys);
+        return (
+          <section
+            key={block.label}
+            ref={(element) => {
+              sections.current[index] = element;
+            }}
+            className="mb-5 scroll-mt-3"
+          >
+            <h4 className="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-200">
+              <span className="min-w-0 break-words">{block.label}</span>
+              <span className="h-px min-w-[1rem] flex-1 bg-gray-700" aria-hidden="true" />
+            </h4>
+            {block.failed && <p className="text-sm text-red-300">Couldn't load this one</p>}
+            {!block.failed && block.journeys.length === 0 && (
+              <p className="text-sm text-gray-400">No connection found</p>
+            )}
+            {repeated && <p className="mb-1.5 text-xs text-gray-400">Same as above</p>}
+            <div className="grid grid-cols-1 gap-2">
+              {(repeated ? [best(block)] : block.journeys).map((journey) => (
+                <Journey key={journeyKey(journey)} journey={journey} colors={colors} now={now} />
+              ))}
+            </div>
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
+// the shape of an answer, so that nothing jumps when the real one lands
+function Loading() {
+  return (
+    <div role="status" aria-label="Loading" className="animate-pulse">
+      <div className="mb-2 h-7 w-40 rounded bg-white/10" />
+      <div className="mb-4 h-4 w-56 max-w-full rounded bg-white/10" />
+      <div className="mb-5 grid grid-cols-3 gap-2">
+        {[0, 1, 2].map((index) => (
+          <div key={index} className="h-[5.5rem] rounded-xl bg-white/10" />
+        ))}
+      </div>
+      {[0, 1, 2].map((index) => (
+        <div key={index} className="mb-2 h-24 rounded-lg bg-white/10" />
+      ))}
+    </div>
+  );
+}
+
+function Elapsed() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setSeconds((value) => value + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <span className="tabular-nums">{`0:${String(seconds).padStart(2, "0")}`}</span>;
+}
+
+const focus = "focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400";
+// what cannot be pressed while a request runs looks it
+const off = "disabled:opacity-50 disabled:hover:bg-transparent";
+const chip = `inline-flex min-h-[2.5rem] max-w-full items-center gap-1.5 rounded-full border border-gray-600 px-3.5 py-1.5 text-left text-sm font-medium text-white hover:bg-gray-700 ${off} ${focus}`;
+const field = "min-w-0 flex-1 rounded-lg border border-gray-600 bg-gray-900 px-3 py-2.5 text-white placeholder-gray-500";
+const action = `rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-gray-900 disabled:opacity-50 ${focus}`;
+// a place tile: Home across, then the latest and the most visited side by side
+const tile = `flex min-h-[2.75rem] min-w-0 items-center gap-2 rounded-xl border border-gray-600 px-3 py-2 text-left text-sm font-medium leading-tight text-white hover:bg-gray-700 ${off} ${focus}`;
+const round = `flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full border border-gray-600 text-white hover:bg-gray-700 ${off} ${focus}`;
+const rowLabel = "w-10 flex-shrink-0 text-xs font-semibold uppercase tracking-wide text-gray-400";
+const notice = "mb-3 flex items-start gap-2 rounded-lg px-3 py-2 text-sm";
+
+function Notice({ tone, children }) {
+  const alert = tone === "error";
+  return (
+    <p role={alert ? "alert" : undefined} className={`${notice} ${alert ? "bg-red-950 text-red-200" : "bg-amber-950 text-amber-200"}`}>
+      <ExclamationTriangleIcon className="mt-0.5 h-4 w-4 flex-shrink-0" aria-hidden="true" />
+      <span className="min-w-0">{children}</span>
+    </p>
+  );
+}
+
+export default function Trip({ url, home, colors, active = true }) {
+  const [pass, setPass] = useState(() => {
+    const value = stored(PASS_KEY) || "";
+    return PASSPHRASE.test(value) ? value : "";
+  });
+  const [draft, setDraft] = useState("");
+  const [text, setText] = useState("");
+  const [places, setPlaces] = useState(storedPlaces);
+  const [fromHere, setFromHere] = useState(true);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState(null);
+  const [result, setResult] = useState(null);
+  const [choices, setChoices] = useState([]);
+  const latest = useRef(0);
+  // how many answers have been shown, so that a slow list of places does not undo a newer one
+  const answered = useRef(0);
+  const answer = useRef(null);
+  const reveal = useRef(false);
+  const now = useNow(active ? result : null);
+
+  // the answer to a new question is brought into view; a refreshed one stays where it is being read
+  useEffect(() => {
+    if (!result || !reveal.current) return;
+    reveal.current = false;
+    answer.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  }, [result]);
+
+  // the server remembers where the family asks to go; the list is the same on every phone
+  const keepPlaces = useCallback((next) => {
+    if (!Array.isArray(next)) return;
+    setPlaces(next);
+    store(PLACES_KEY, JSON.stringify(next));
+  }, []);
+
+  useEffect(() => {
+    if (!pass || !active) return undefined;
+    const controller = new AbortController();
+    const before = answered.current;
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-passphrase": pass },
+      body: JSON.stringify({ list: true, places: [home] }),
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (response.status === 401) {
+          store(PASS_KEY, null);
+          setPass("");
+          setError(ERRORS.auth);
+        } else if (response.ok) {
+          const { places: next } = await response.json();
+          if (answered.current === before) keepPlaces(next);
+        }
+      })
+      // the places shown last time stay
+      .catch(() => {});
+    return () => controller.abort();
+  }, [url, home, pass, active, keepPlaces]);
+
+  // a new question; a refresh or another origin is not one
+  const ask = (what, extra) => {
+    reveal.current = true;
+    return send(what, fromHere, { remember: true, ...extra });
+  };
+
+  const send = async (what, here = fromHere, extra = {}) => {
+    // asking another way: whatever is being recorded is no longer the question
+    if (what.audio === undefined) discard();
+    latest.current += 1;
+    const turn = latest.current;
+    setSending(true);
+    setError(null);
+    const controller = new AbortController();
+    let timeout;
+    let status;
+    try {
+      const found = here ? await currentPosition() : null;
+      timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-passphrase": pass },
+        body: JSON.stringify({ ...what, from: found ?? { lat: home.lat, lon: home.lon }, places: [home], ...extra }),
+        signal: controller.signal,
+      });
+      status = response.status;
+      const data = await response.json();
+      if (turn !== latest.current) return;
+      if (data.heard) setText(data.heard);
+      if (!response.ok) {
+        if (data.error === "auth") {
+          store(PASS_KEY, null);
+          setPass("");
+        }
+        setError(ERRORS[data.error] || `${GENERIC_ERROR} (${status})`);
+        return;
+      }
+      // kept with the answer: it must not change when the switch above does
+      setResult({ ...data, fromHere: Boolean(found), fellBack: here && !found });
+      answered.current += 1;
+      keepPlaces(data.places);
+      const candidates = [data.destination, ...data.others];
+      // picking another candidate keeps the list; a new search replaces it
+      setChoices((previous) =>
+        what.to && previous.some((place) => samePoint(place, data.destination)) ? previous : candidates,
+      );
+    } catch {
+      // what to do about it differs: wait, check the network, or report the number
+      const reason = controller.signal.aborted
+        ? "It took too long, try again."
+        : status
+          ? `${GENERIC_ERROR} (${status})`
+          : "No connection, try again.";
+      if (turn === latest.current) setError(reason);
+    } finally {
+      clearTimeout(timeout);
+      if (turn === latest.current) setSending(false);
+    }
+  };
+
+  const sendClip = (blob, mime) => {
+    const reader = new FileReader();
+    reader.onload = () => ask({ audio: String(reader.result).split(",")[1], mime });
+    reader.readAsDataURL(blob);
+  };
+
+  const mic = useRecorder(sendClip);
+  const { discard } = mic;
+  // nothing keeps recording once the tab is left
+  useEffect(() => {
+    if (!active) discard();
+  }, [active, discard]);
+  const canRecord = Boolean(window.MediaRecorder && navigator.mediaDevices?.getUserMedia);
+
+  if (!pass) {
+    return (
+      <form
+        className="mt-6 rounded-2xl bg-gray-800 p-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const value = draft.trim();
+          if (!value) return;
+          if (!PASSPHRASE.test(value)) {
+            setError("Only Latin letters, digits and signs. Check the keyboard.");
+            return;
+          }
+          store(PASS_KEY, value);
+          setPass(value);
+          setDraft("");
+          setError(null);
+        }}
+      >
+        <div className="mb-3 flex items-center gap-3">
+          <span className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full bg-gray-700">
+            <LockClosedIcon className="h-5 w-5 text-white" aria-hidden="true" />
+          </span>
+          <div className="min-w-0">
+            <h3 className="font-semibold text-white">Family passphrase</h3>
+            <p className="text-sm text-gray-400">Asked once, then kept on this phone.</p>
+          </div>
+        </div>
+        {error && <Notice tone="error">{error}</Notice>}
+        <input
+          type="password"
+          aria-label="Passphrase"
+          placeholder="Passphrase"
+          autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          className={`${field} mb-3 block w-full`}
+        />
+        <button type="submit" className={`${action} w-full py-3`}>
+          Save passphrase
+        </button>
+      </form>
+    );
+  }
+
+  const destination = result?.destination;
+  const recording = mic.state === "recording";
+  // two branches of one chain are told apart by their street
+  const label = (place) =>
+    place.detail && places.some((other) => other !== place && other.name === place.name)
+      ? `${place.name}, ${place.detail.split(",")[0]}`
+      : place.name;
+
+  // the chosen side again asks for the position once more, when it could not be had
+  const startFrom = (here) => {
+    if (here === fromHere && !(here && result?.fellBack)) return;
+    setFromHere(here);
+    if (result) send({ to: result.destination, when: result.when }, here);
+  };
+
+  return (
+    <div className={canRecord ? "pb-36" : "pb-2"}>
+      <div className="mb-3 rounded-2xl bg-gray-800 p-3">
+        <div className="flex items-center gap-2">
+          <span className={rowLabel}>From</span>
+          <div role="group" aria-label="Start from" className="grid min-w-0 flex-1 grid-cols-2 gap-1 rounded-lg bg-gray-900 p-1">
+            {[
+              [true, "Here", "From here"],
+              [false, "Home", "From home"],
+            ].map(([here, label, name]) => (
+              <button
+                key={label}
+                type="button"
+                aria-label={name}
+                aria-pressed={fromHere === here}
+                disabled={sending}
+                onClick={() => startFrom(here)}
+                className={`rounded-md py-2 text-sm font-medium ${focus} ${
+                  fromHere === here ? "bg-white text-gray-900 shadow-sm" : "text-gray-400 hover:text-white"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <form
+          className="mt-2 flex items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (text.trim()) ask({ text: text.trim() });
+          }}
+        >
+          <span className={rowLabel}>To</span>
+          <input
+            aria-label="Where to"
+            placeholder="Where to?"
+            enterKeyHint="go"
+            maxLength={300}
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            className={field}
+          />
+          <button type="submit" disabled={sending} aria-label="Go" className={`${action} flex-shrink-0 px-3`}>
+            <ArrowRightIcon className="h-5 w-5" aria-hidden="true" />
+          </button>
+        </form>
+      </div>
+
+      <div role="group" aria-label="Places" className="mb-4 grid grid-cols-2 gap-2">
+        {[home, ...places].map((place) => {
+          const Icon = place === home ? HomeIcon : place.kind === "frequent" ? StarIcon : ClockIcon;
+          const { name, detail, lat, lon } = place;
+          return (
+            <button key={`${name}${lat}${lon}`} type="button" className={place === home ? `${tile} col-span-2` : tile}
+              // a second tap would count a second visit
+              disabled={sending}
+              onClick={() => {
+                // what was typed or heard before is not what is being asked now
+                setText("");
+                ask({ to: place === home ? home : { name, detail, lat, lon } });
+              }}
+            >
+              <Icon className="h-4 w-4 flex-shrink-0 text-gray-400" aria-hidden="true" />
+              <span className="min-w-0 break-words">{label(place)}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {error && <Notice tone="error">{error}</Notice>}
+      {sending && !canRecord && <p className="mb-3 text-sm text-gray-400">Working…</p>}
+
+      {!result && sending && <Loading />}
+
+      {!result && !sending && !error && (
+        <div className="px-2 py-8 text-center">
+          <p className="text-lg font-semibold text-white">Where are we going?</p>
+          <p className="mt-1 text-sm text-gray-400">
+            {canRecord ? "Say the place, and a time if it matters." : "Type the place, and a time if it matters."}
+          </p>
+          <ul className="mt-4 space-y-1.5 text-sm text-gray-300">
+            <li>“Hofburg”</li>
+            <li>“Donauzentrum by 18:00”</li>
+            <li>“Karlsplatz, leaving in 20 minutes”</li>
+          </ul>
+        </div>
+      )}
+
+      {result && (
+        <div ref={answer} aria-busy={sending} className={`scroll-mt-3 transition-opacity ${sending ? "opacity-50" : ""}`}>
+          <div className="mb-3">
+            <div className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-medium uppercase tracking-wide text-gray-400">
+                  {result.fromHere ? "From where you are to" : "From home to"}
+                </p>
+                <h3 className="break-words text-xl font-semibold leading-tight text-white">{destination.name}</h3>
+                {destination.detail && <p className="break-words text-sm text-gray-400">{destination.detail}</p>}
+              </div>
+              <button
+                type="button"
+                aria-label="Refresh"
+                className={round}
+                // it would ask for this destination again and throw away the answer on its way
+                disabled={sending}
+                onClick={() => send({ to: destination, when: result.when })}
+              >
+                <ArrowPathIcon className={`h-5 w-5 ${sending ? "animate-spin" : ""}`} aria-hidden="true" />
+              </button>
+            </div>
+            {choices.length > 1 && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                <span className="text-xs text-gray-400">Not this one?</span>
+                {choices
+                  .filter((place) => !samePoint(place, destination))
+                  .map((place) => (
+                    <button
+                      key={`${place.lat}${place.lon}`}
+                      type="button"
+                      className={chip}
+                      disabled={sending}
+                      onClick={() =>
+                        send({ to: place, when: result.when }, fromHere, {
+                          remember: true,
+                          // the one shown first was not meant
+                          instead: { name: destination.name, lat: destination.lat, lon: destination.lon },
+                        })
+                      }
+                    >
+                      <span className="min-w-0 break-words">{place.name}</span>
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+          {result.fellBack && <Notice>Couldn't get your position, starting from home.</Notice>}
+          {!result.timeUnderstood && <Notice>Time not understood, showing from now.</Notice>}
+          {result.notice === "time_passed" && <Notice>That time has passed, showing from now.</Notice>}
+          <Blocks blocks={result.blocks} colors={colors} now={now} />
+          <p className="text-center text-xs text-gray-500">Routes: Wiener Linien · Places: © OpenStreetMap</p>
+        </div>
+      )}
+
+      {canRecord && (
+        // under the thumb, whatever the page is scrolled to
+        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-10 bg-gradient-to-t from-gray-900 via-gray-900 to-transparent pt-6">
+          <div
+            className="pointer-events-auto mx-auto px-3"
+            style={{ maxWidth: 400, paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}
+          >
+            <div className="flex min-h-[1.75rem] items-center justify-center pb-1 text-center text-sm text-gray-300">
+              {recording && mic.mode === "tap" ? (
+                <button type="button" className={`rounded px-2 underline ${focus}`} onClick={mic.discard}>
+                  Cancel
+                </button>
+              ) : (
+                mic.note
+              )}
+            </div>
+            <button
+              type="button"
+              data-testid="mic"
+              disabled={sending}
+              onPointerDown={(event) => {
+                event.currentTarget.setPointerCapture?.(event.pointerId);
+                mic.press();
+              }}
+              onPointerUp={mic.lift}
+              onPointerCancel={mic.lost}
+              onLostPointerCapture={mic.lost}
+              onContextMenu={(event) => event.preventDefault()}
+              // keyboard only: pointer presses are handled above
+              onClick={(event) => event.detail === 0 && mic.toggle()}
+              style={{ WebkitTouchCallout: "none" }}
+              className={`flex h-[4.5rem] w-full select-none touch-none items-center justify-center gap-3 rounded-2xl px-4 shadow-lg transition-colors ${focus} ${
+                sending
+                  ? "bg-gray-700 text-gray-300"
+                  : recording
+                    ? "bg-red-600 text-white"
+                    : "bg-white text-gray-900"
+              }`}
+            >
+              {sending ? (
+                <>
+                  <ArrowPathIcon className="h-6 w-6 animate-spin" aria-hidden="true" />
+                  <span className="text-lg font-semibold">Working…</span>
+                </>
+              ) : recording ? (
+                <>
+                  <span className="relative flex h-3 w-3 flex-shrink-0" aria-hidden="true">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75 motion-reduce:animate-none" />
+                    <span className="relative inline-flex h-3 w-3 rounded-full bg-white" />
+                  </span>
+                  <span className="flex flex-col text-left leading-tight">
+                    <span className="text-lg font-semibold">
+                      Speak now <Elapsed />
+                    </span>
+                    <span className="text-xs text-red-100">{mic.mode === "tap" ? "Tap to send" : "Release to send"}</span>
+                  </span>
+                </>
+              ) : mic.state === "requesting" ? (
+                <span className="text-lg font-semibold">Starting…</span>
+              ) : (
+                <>
+                  <MicrophoneIcon className="h-7 w-7 flex-shrink-0" aria-hidden="true" />
+                  <span className="flex flex-col text-left leading-tight">
+                    <span className="text-lg font-semibold">Hold to talk</span>
+                    <span className="text-xs text-gray-500">or tap, and tap again to send</span>
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

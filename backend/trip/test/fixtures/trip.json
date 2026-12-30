@@ -1,0 +1,146 @@
+{
+ "journeys": [
+  {
+   "interchanges": 0,
+   "legs": [
+    {
+     "origin": {
+      "name": "Wien,Innere Stadt, Passage Stephansplatz",
+      "disassembledName": "Passage Stephansplatz",
+      "departureTimePlanned": "2026-12-30T14:05:00Z",
+      "departureTimeEstimated": "2026-12-30T14:05:00Z"
+     },
+     "destination": {
+      "name": "Wien Stephansplatz",
+      "disassembledName": "1",
+      "arrivalTimePlanned": "2026-12-30T14:12:00Z",
+      "arrivalTimeEstimated": "2026-12-30T14:12:00Z"
+     },
+     "duration": 420,
+     "transportation": {
+      "number": null,
+      "product": {
+       "class": 100,
+       "name": "footpath"
+      }
+     }
+    },
+    {
+     "origin": {
+      "name": "Wien Stephansplatz",
+      "disassembledName": "1",
+      "departureTimePlanned": "2026-12-30T14:12:00Z",
+      "departureTimeEstimated": "2026-12-30T14:12:00Z"
+     },
+     "destination": {
+      "name": "Wien Kagran",
+      "disassembledName": "1",
+      "arrivalTimePlanned": "2026-12-30T14:22:00Z",
+      "arrivalTimeEstimated": "2026-12-30T14:22:00Z"
+     },
+     "duration": 600,
+     "transportation": {
+      "number": "U1",
+      "product": {
+       "class": 2,
+       "name": "U-Bahn"
+      }
+     }
+    },
+    {
+     "origin": {
+      "name": "Wien Kagran",
+      "disassembledName": "1",
+      "departureTimePlanned": "2026-12-30T14:22:00Z",
+      "departureTimeEstimated": "2026-12-30T14:22:00Z"
+     },
+     "destination": {
+      "name": "Wien,Donaustadt, Siebeckstraße 16",
+      "disassembledName": "Siebeckstraße 16",
+      "arrivalTimePlanned": "2026-12-30T14:27:00Z",
+      "arrivalTimeEstimated": "2026-12-30T14:27:00Z"
+     },
+     "duration": 300,
+     "transportation": {
+      "number": null,
+      "product": {
+       "class": 100,
+       "name": "footpath"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "interchanges": 0,
+   "legs": [
+    {
+     "origin": {
+      "name": "Wien,Innere Stadt, Passage Stephansplatz",
+      "disassembledName": "Passage Stephansplatz",
+      "departureTimePlanned": "2026-12-30T14:08:00Z",
+      "departureTimeEstimated": "2026-12-30T14:08:00Z"
+     },
+     "destination": {
+      "name": "Wien Stephansplatz",
+      "disassembledName": "1",
+      "arrivalTimePlanned": "2026-12-30T14:15:00Z",
+      "arrivalTimeEstimated": "2026-12-30T14:15:00Z"
+     },
+     "duration": 420,
+     "transportation": {
+      "number": null,
+      "product": {
+       "class": 100,
+       "name": "footpath"
+      }
+     }
+    },
+    {
+     "origin": {
+      "name": "Wien Stephansplatz",
+      "disassembledName": "1",
+      "departureTimePlanned": "2026-12-30T14:15:00Z",
+      "departureTimeEstimated": "2026-12-30T14:15:00Z"
+     },
+     "destination": {
+      "name": "Wien Kagran",
+      "disassembledName": "1",
+      "arrivalTimePlanned": "2026-12-30T14:26:00Z",
+      "arrivalTimeEstimated": "2026-12-30T14:26:00Z"
+     },
+     "duration": 660,
+     "transportation": {
+      "number": "U1",
+      "product": {
+       "class": 2,
+       "name": "U-Bahn"
+      }
+     }
+    },
+    {
+     "origin": {
+      "name": "Wien Kagran",
+      "disassembledName": "1",
+      "departureTimePlanned": "2026-12-30T14:26:00Z",
+      "departureTimeEstimated": "2026-12-30T14:26:00Z"
+     },
+     "destination": {
+      "name": "Wien,Donaustadt, Siebeckstraße 16",
+      "disassembledName": "Siebeckstraße 16",
+      "arrivalTimePlanned": "2026-12-30T14:31:00Z",
+      "arrivalTimeEstimated": "2026-12-30T14:31:00Z"
+     },
+     "duration": 300,
+     "transportation": {
+      "number": null,
+      "product": {
+       "class": 100,
+       "name": "footpath"
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

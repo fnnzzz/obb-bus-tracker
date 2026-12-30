@@ -18,6 +18,8 @@ capabilities = "CAPABILITY_IAM"
 confirm_changeset = false
 resolve_s3 = true
 s3_prefix = "obb-info"
+# the web app that may call the trip planner; without it a deploy would not create the planner
+parameter_overrides = "SiteOrigin=https://d2tuziv4m8kymp.cloudfront.net"
 region = "eu-central-1"
 image_repositories = []
 

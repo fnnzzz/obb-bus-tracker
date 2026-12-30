@@ -1,5 +1,6 @@
 import { ArrowPathIcon, ClockIcon } from "@heroicons/react/20/solid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Trip from "./Trip";
 
 const API_URL =
   "https://hlokjrpqnkak7sdugd2qajqnvu0nbnas.lambda-url.eu-central-1.on.aws/";
@@ -217,6 +218,10 @@ const HOME_COORDINATES = {
   lat: 48.1322819,
   lon: 16.2630222,
 };
+
+// the trip planner offers it as a ready destination
+const HOME_PLACE = { name: "Home", ...HOME_COORDINATES };
+const TRIP_TAB = { name: "Trip", key: "trip" };
 
 // Distance threshold in kilometers
 const DISTANCE_THRESHOLD_KM = 1;
@@ -442,7 +447,11 @@ function TrainChips({ item, trains, onSelect }) {
 }
 
 export default function ScheduleList() {
+  // the tab exists only once the planner has an address to talk to
+  const tripUrl = process.env.REACT_APP_TRIP_URL;
+  const tabs = tripUrl ? [...mainTabs, TRIP_TAB] : mainTabs;
   const [activeTab, setActiveTab] = useState(readTab);
+  const [tripOpened, setTripOpened] = useState(false);
   const [located, setLocated] = useState(false);
   const [boards, setBoards] = useState({});
   const [busy, setBusy] = useState({});
@@ -575,9 +584,8 @@ export default function ScheduleList() {
           latitude,
           longitude,
         );
-        setActiveTab(
-          distanceFromHome > DISTANCE_THRESHOLD_KM ? "to-home" : "from-home",
-        );
+        const near = distanceFromHome > DISTANCE_THRESHOLD_KM ? "to-home" : "from-home";
+        setActiveTab((current) => (current === TRIP_TAB.key ? current : near));
       },
       (error) => {
         // keep the tab we are on
@@ -605,6 +613,7 @@ export default function ScheduleList() {
     touched.current = true;
     setLocated(true);
     setActiveTab(key);
+    if (key === TRIP_TAB.key) setTripOpened(true);
   };
 
   const scrollToRoute = (routeValue) => {
@@ -642,7 +651,7 @@ export default function ScheduleList() {
   }, []);
 
   useEffect(() => {
-    saveTab(activeTab);
+    if (activeTab !== TRIP_TAB.key) saveTab(activeTab);
   }, [activeTab]);
 
   // the first cards load right away, the rest once scrolled to
@@ -711,7 +720,7 @@ export default function ScheduleList() {
           aria-label="Tabs"
           className="flex space-x-2 bg-gray-800 rounded-lg p-1"
         >
-          {mainTabs.map((tab) => (
+          {tabs.map((tab) => (
             <button
               key={tab.key}
               onClick={() => chooseTab(tab.key)}
@@ -720,7 +729,8 @@ export default function ScheduleList() {
                 activeTab === tab.key
                   ? "bg-white text-gray-900 shadow-sm"
                   : "text-gray-400 hover:text-white hover:bg-gray-700",
-                "rounded-md px-6 py-2.5 text-sm font-medium transition-all duration-200 flex-1 text-center",
+                // three tabs on a 320 px phone: any wider padding breaks "From Home" in two
+                "rounded-md px-1 py-2.5 text-sm font-medium transition-all duration-200 flex-1 text-center",
               )}
             >
               {tab.name}
@@ -728,6 +738,18 @@ export default function ScheduleList() {
           ))}
         </nav>
       </div>
+
+      {/* kept mounted so that results survive a look at the timetables */}
+      {tripOpened && (
+        <div hidden={activeTab !== TRIP_TAB.key}>
+          <Trip
+            url={tripUrl}
+            home={HOME_PLACE}
+            colors={colorMap}
+            active={activeTab === TRIP_TAB.key}
+          />
+        </div>
+      )}
 
       {/* Route Sections */}
       {currentRoutes.map((route) => {
