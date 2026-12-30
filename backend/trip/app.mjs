@@ -115,8 +115,10 @@ async function plan(request, context) {
     heard = request.audio !== undefined ? await hear(request, fetch, keys) : request.text;
     if (!heard) throw new TripError('no_place', heard);
     const said = await understand(heard, { fetch, key: keys.openaiKey, now, places });
-    timeUnderstood = Boolean(said);
-    resolved = said ? resolveWhen(said, now) : { when: null };
+    // what was said counts first, then the time chosen in the app
+    const timed = said?.time || said?.date ? said : request.when;
+    timeUnderstood = Boolean(said || request.when);
+    resolved = timed ? resolveWhen(timed, now) : { when: null };
     destination = places.find((p) => p.name === said?.savedPlace);
     if (!destination) {
       const found = await findPlaces(fetch, said?.place || heard).catch(() => {

@@ -21,7 +21,8 @@ A third tab, **Trip**, in the existing React app.
 - Places are remembered by the backend, not by hand (owner's decision): a new question (voice, typed, chip, another candidate) counts a visit, a refresh or origin switch does not, and picking another candidate takes back the visit of the one shown first. The last list is kept on the phone only to show before the server answers.
 - The best journey of a block is the earliest arrival; one arriving at most 3 minutes later with less time on the way wins. Cards also show minutes spent waiting.
 - Everything that sends a request (origin switch, chips, Refresh, other candidates, mic) is disabled while one runs, and each answer keeps the origin it was computed from. A position outside the accepted area counts as no position.
-- Origin: a fresh position (`maximumAge` 60 s) when geolocation is available, otherwise home; shown as "From: ..." and switchable. Geolocation gets 5 s, then home is used.
+- Origin: home unless "Here" is chosen. The tap on "Here" asks for the position at once (up to 30 s, somebody is reading the permission question) and a found one is good for 60 s, so one tap brings one question. Without a position the switch goes back to Home and says so.
+- Time: "When" opens a sheet with three snapping wheels (day, hour, minutes in steps of 15) and "Leave at" / "Arrive by"; it starts at the next quarter of an hour in Vienna time and refuses a time that has passed. The chosen time goes with every question until it is cleared. A time said in the sentence wins, and then the row goes back to "Now". Choosing or clearing a time asks again for the trip on screen. The iPhone's own time input is not used because it ignores the 15 minute step.
 
 ### Mic button
 States: idle, requesting, recording, sending.

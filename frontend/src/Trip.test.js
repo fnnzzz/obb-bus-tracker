@@ -204,36 +204,230 @@ test("compares now, in 30 min and in an hour side by side", async () => {
   delete window.HTMLElement.prototype.scrollIntoView;
 });
 
-test("starts from where you are, and from home when asked, keeping the said time", async () => {
+test("starts from home without asking for the position, and from here once that is chosen", async () => {
   signIn();
   const when = { date: "2026-12-30", time: "19:00", mode: "arrive" };
   server([200, answer({ when })]);
   const getCurrentPosition = jest.fn((found) => found({ coords: { latitude: 48.2, longitude: 16.37 } }));
   Object.defineProperty(global.navigator, "geolocation", { configurable: true, value: { getCurrentPosition } });
   show();
-  expect(screen.getByRole("button", { name: "From here" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: "From home" })).toHaveAttribute("aria-pressed", "true");
   fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  await screen.findByText("From home to");
+  expect(sent(0).from).toEqual({ lat: home.lat, lon: home.lon });
+  expect(getCurrentPosition).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "From here" }));
   await screen.findByText("From where you are to");
-  expect(sent(0).from).toEqual({ lat: 48.2, lon: 16.37 });
+  // the same trip from another start: the said time stays
+  expect(sent(1)).toEqual({ to: answer().destination, when, from: { lat: 48.2, lon: 16.37 }, places: [home] });
   fireEvent.click(screen.getByRole("button", { name: "From home" }));
   await screen.findByText("From home to");
-  expect(sent(1)).toEqual({ to: answer().destination, when, from: { lat: home.lat, lon: home.lon }, places: [home] });
-  expect(screen.getByRole("button", { name: "From home" })).toHaveAttribute("aria-pressed", "true");
-  expect(screen.queryByText("Couldn't get your position, starting from home.")).not.toBeInTheDocument();
+  expect(sent(2).from).toEqual({ lat: home.lat, lon: home.lon });
   expect(getCurrentPosition).toHaveBeenCalledTimes(1);
   delete global.navigator.geolocation;
 });
 
-test("says when the position could not be had, and asks for it again on request", async () => {
+test("Here asks for the position when it is tapped, and the next question uses it", async () => {
+  signIn();
+  server([200, answer()]);
+  let found;
+  const getCurrentPosition = jest.fn((done) => (found = done));
+  Object.defineProperty(global.navigator, "geolocation", { configurable: true, value: { getCurrentPosition } });
+  show();
+  fireEvent.click(screen.getByRole("button", { name: "From here" }));
+  expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "From here" })).toHaveTextContent("Locating…");
+  await act(async () => found({ coords: { latitude: 48.2, longitude: 16.37 } }));
+  expect(screen.getByRole("button", { name: "From here" })).toHaveTextContent("Here");
+  expect(asked).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  await screen.findByText("From where you are to");
+  expect(sent().from).toEqual({ lat: 48.2, lon: 16.37 });
+  // one tap, one permission question
+  expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+  delete global.navigator.geolocation;
+});
+
+test("a question asked while the position is being looked for waits for it, without a second search", async () => {
+  signIn();
+  server([200, answer()]);
+  let found;
+  const getCurrentPosition = jest.fn((done) => (found = done));
+  Object.defineProperty(global.navigator, "geolocation", { configurable: true, value: { getCurrentPosition } });
+  show();
+  fireEvent.click(screen.getByRole("button", { name: "From here" }));
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  await flush();
+  expect(asked).not.toHaveBeenCalled();
+  await act(async () => found({ coords: { latitude: 48.2, longitude: 16.37 } }));
+  await screen.findByText("From where you are to");
+  expect(sent().from).toEqual({ lat: 48.2, lon: 16.37 });
+  expect(asked).toHaveBeenCalledTimes(1);
+  expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "From here" })).toHaveTextContent("Here");
+  delete global.navigator.geolocation;
+});
+
+test("without a position Here goes back to Home and says so, and can be tried again", async () => {
+  signIn();
+  server([200, answer()]);
+  const getCurrentPosition = jest.fn((found, failed) => failed(new Error("denied")));
+  Object.defineProperty(global.navigator, "geolocation", { configurable: true, value: { getCurrentPosition } });
+  show();
+  fireEvent.click(screen.getByRole("button", { name: "From here" }));
+  await screen.findByText(/Couldn't get your position, starting from home/);
+  expect(screen.getByRole("button", { name: "From home" })).toHaveAttribute("aria-pressed", "true");
+  expect(asked).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "From here" }));
+  await flush();
+  expect(getCurrentPosition).toHaveBeenCalledTimes(2);
+  delete global.navigator.geolocation;
+});
+
+test("Home tapped while the position is being looked for stays chosen", async () => {
+  signIn();
+  server([200, answer()]);
+  let found;
+  Object.defineProperty(global.navigator, "geolocation", { configurable: true, value: { getCurrentPosition: (done) => (found = done) } });
+  show();
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  await screen.findByText("Apollo");
+  fireEvent.click(screen.getByRole("button", { name: "From here" }));
+  fireEvent.click(screen.getByRole("button", { name: "From home" }));
+  await act(async () => found({ coords: { latitude: 48.2, longitude: 16.37 } }));
+  expect(screen.getByRole("button", { name: "From home" })).toHaveAttribute("aria-pressed", "true");
+  // these journeys start from home already
+  expect(asked).toHaveBeenCalledTimes(1);
+  delete global.navigator.geolocation;
+});
+
+test("the place field can be emptied with one tap", async () => {
   signIn();
   server([200, answer()]);
   show();
+  expect(screen.queryByRole("button", { name: "Clear" })).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Where to"), { target: { value: "Hofburg" } });
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  expect(screen.getByLabelText("Where to")).toHaveValue("");
+  expect(screen.queryByRole("button", { name: "Clear" })).not.toBeInTheDocument();
+  expect(asked).not.toHaveBeenCalled();
+});
+
+// 15:08 in Vienna
+const atQuarterPast = () => {
+  jest.useFakeTimers();
+  jest.setSystemTime(new Date("2026-12-30T14:08:00Z"));
+};
+const wheel = (name) => screen.getByRole("spinbutton", { name });
+const turn = (name, key, times = 1) => {
+  for (let i = 0; i < times; i += 1) fireEvent.keyDown(wheel(name), { key });
+};
+
+test("the time wheel starts at the next quarter and moves by 15 minutes", () => {
+  atQuarterPast();
+  signIn();
+  server([200, answer()]);
+  show();
+  fireEvent.click(screen.getByRole("button", { name: "When: Now" }));
+  expect(wheel("Day")).toHaveAttribute("aria-valuetext", "Today");
+  expect(wheel("Hour")).toHaveAttribute("aria-valuetext", "15");
+  expect(wheel("Minute")).toHaveAttribute("aria-valuetext", "15");
+  expect(within(wheel("Minute")).getAllByText(/^\d\d$/).map((item) => item.textContent)).toEqual(["00", "15", "30", "45"]);
+  turn("Minute", "ArrowDown");
+  expect(wheel("Minute")).toHaveAttribute("aria-valuetext", "30");
+  // the ends hold
+  turn("Minute", "ArrowDown", 5);
+  expect(wheel("Minute")).toHaveAttribute("aria-valuetext", "45");
+});
+
+test("scrolling the wheel picks the row in the middle", () => {
+  atQuarterPast();
+  signIn();
+  server([200, answer()]);
+  show();
+  fireEvent.click(screen.getByRole("button", { name: "When: Now" }));
+  const hours = wheel("Hour");
+  expect(hours.scrollTop).toBe(15 * 40);
+  hours.scrollTop = 18 * 40 + 6;
+  fireEvent.scroll(hours);
+  expect(hours).toHaveAttribute("aria-valuetext", "18");
+});
+
+test("a chosen time goes with every kind of question until it is cleared", async () => {
+  atQuarterPast();
+  signIn();
+  const when = { date: "2026-12-31", time: "18:30", mode: "arrive" };
+  server([200, answer({ when })], [200, answer({ when })], [200, answer()]);
+  show();
+  fireEvent.click(screen.getByRole("button", { name: "When: Now" }));
+  fireEvent.click(screen.getByRole("button", { name: "Arrive by" }));
+  turn("Day", "ArrowDown");
+  turn("Hour", "ArrowDown", 3);
+  turn("Minute", "ArrowDown");
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "When: Arrive by 18:30, tomorrow" })).toBeInTheDocument();
+  expect(asked).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Home" }));
-  await screen.findByText("Couldn't get your position, starting from home.");
-  expect(screen.getByText("From home to")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "From here" }));
+  await screen.findByText("Apollo");
+  expect(sent(0).when).toEqual(when);
+  fireEvent.change(screen.getByLabelText("Where to"), { target: { value: "Hofburg" } });
+  fireEvent.click(screen.getByRole("button", { name: "Go" }));
   await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
-  expect(sent(1).to).toEqual(answer().destination);
+  await flush();
+  expect(sent(1)).toMatchObject({ text: "Hofburg", when });
+  // back to now: the trip on screen follows
+  await waitFor(() => expect(screen.getByRole("button", { name: "Clear time" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Clear time" }));
+  await waitFor(() => expect(asked).toHaveBeenCalledTimes(3));
+  await flush();
+  expect(sent(2).to).toEqual(answer().destination);
+  expect(sent(2).when).toBeUndefined();
+  expect(screen.getByRole("button", { name: "When: Now" })).toBeInTheDocument();
+});
+
+test("choosing a time for the trip on screen asks for it again", async () => {
+  atQuarterPast();
+  signIn();
+  const when = { date: "2026-12-30", time: "15:15", mode: "depart" };
+  server([200, answer()], [200, answer({ when })]);
+  show();
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  await screen.findByText("Apollo");
+  fireEvent.click(screen.getByRole("button", { name: "When: Now" }));
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+  await flush();
+  expect(sent(1)).toEqual({ to: answer().destination, when, from: { lat: home.lat, lon: home.lon }, places: [home] });
+  expect(screen.getByRole("button", { name: "When: Leave at 15:15, today" })).toBeInTheDocument();
+});
+
+test("a time said aloud replaces the chosen one", async () => {
+  atQuarterPast();
+  signIn();
+  server([200, answer({ heard: "Hofburg at 20:00", when: { date: "2026-12-30", time: "20:00", mode: "arrive" } })]);
+  show();
+  fireEvent.click(screen.getByRole("button", { name: "When: Now" }));
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  fireEvent.change(screen.getByLabelText("Where to"), { target: { value: "Hofburg at 20:00" } });
+  fireEvent.click(screen.getByRole("button", { name: "Go" }));
+  await screen.findByText("Apollo");
+  // the row must not promise a time the journeys were not looked up for
+  expect(screen.getByRole("button", { name: "When: Now" })).toBeInTheDocument();
+});
+
+test("a time that has passed cannot be chosen, and closing changes nothing", () => {
+  atQuarterPast();
+  signIn();
+  server([200, answer()]);
+  show();
+  fireEvent.click(screen.getByRole("button", { name: "When: Now" }));
+  turn("Hour", "ArrowUp");
+  expect(screen.getByRole("button", { name: "Done" })).toBeDisabled();
+  expect(screen.getByText("That time has passed")).toBeInTheDocument();
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "When: Now" })).toBeInTheDocument();
 });
 
 test("holds the shape of an answer while the first one loads, and keeps the old one while the next loads", async () => {
@@ -299,6 +493,8 @@ test("the origin cannot be switched mid-request, and a failed switch keeps the o
   const replies = deferred();
   locatedAt(48.2, 16.37);
   show();
+  fireEvent.click(screen.getByRole("button", { name: "From here" }));
+  await flush();
   fireEvent.click(screen.getByRole("button", { name: "Home" }));
   expect(screen.getByRole("button", { name: "From home" })).toBeDisabled();
   await waitFor(() => expect(replies).toHaveLength(1));
@@ -348,8 +544,10 @@ test("a position far from Vienna starts from home", async () => {
   server([200, answer()]);
   locatedAt(47.8, 13.04);
   show();
+  fireEvent.click(screen.getByRole("button", { name: "From here" }));
+  await screen.findByText(/Couldn't get your position, starting from home/);
   fireEvent.click(screen.getByRole("button", { name: "Home" }));
-  await screen.findByText("Couldn't get your position, starting from home.");
+  await screen.findByText("From home to");
   expect(sent().from).toEqual({ lat: home.lat, lon: home.lon });
   delete global.navigator.geolocation;
 });

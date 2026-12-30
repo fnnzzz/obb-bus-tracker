@@ -137,6 +137,27 @@ test('a time said once is kept when the destination is changed', async () => {
   assert.equal(body.blocks.length, 1);
 });
 
+test('a time chosen in the app counts for a sentence that names none', async () => {
+  const when = { date: '2026-12-31', time: '18:15', mode: 'depart' };
+  const { body } = await call({ from, text: 'Apollo Kino', when });
+  assert.deepEqual(body.when, when);
+  assert.equal(body.timeUnderstood, true);
+});
+
+test('a time said in the sentence wins over the chosen one', async () => {
+  const net = world({ responses: () => modelSays({ time: '19:00' }) });
+  const { body } = await call({ from, text: 'Apollo Kino at 19:00', when: { date: '2026-12-31', time: '18:15', mode: 'depart' } }, { net });
+  assert.deepEqual(body.when, { date: '2026-12-30', time: '19:00', mode: 'arrive' });
+});
+
+test('the chosen time holds even when the model cannot be used', async () => {
+  const when = { date: '2026-12-30', time: '18:15', mode: 'arrive' };
+  const net = world({ responses: () => json({ error: {} }, 500) });
+  const { body } = await call({ from, text: 'Apollo Kino', when }, { net });
+  assert.deepEqual(body.when, when);
+  assert.equal(body.timeUnderstood, true);
+});
+
 test('a time that has passed is reported', async () => {
   const { body } = await call({ from, to: cinema, when: { date: '2026-12-30', time: '09:00', mode: 'arrive' } });
   assert.equal(body.notice, 'time_passed');

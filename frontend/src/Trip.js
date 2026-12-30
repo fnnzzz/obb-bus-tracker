@@ -9,14 +9,20 @@ import {
   LockClosedIcon,
   MicrophoneIcon,
   StarIcon,
+  XMarkIcon,
 } from "@heroicons/react/20/solid";
 import { useCallback, useEffect, useRef, useState } from "react";
+import TimeSheet, { whenLabel } from "./TimeSheet";
 
 const PASS_KEY = "obb.trip.pass";
 // the places last listed by the server, to show before it answers
 const PLACES_KEY = "obb.trip.chips";
 const REQUEST_TIMEOUT_MS = 45000;
 const LOCATE_TIMEOUT_MS = 5000;
+// how long a found position is good for: asking again may bring the permission question back
+const POSITION_TTL_MS = 60000;
+// after a tap on Here somebody is reading the permission question
+const PERMISSION_WAIT_MS = 30000;
 const TAP_MS = 400;
 const MIN_CLIP_MS = 500;
 const MAX_CLIP_MS = 30000;
@@ -46,6 +52,7 @@ const clock = new Intl.DateTimeFormat("de-AT", { timeZone: "Europe/Vienna", hour
 // a leg without a time shows none, rather than breaking the card
 const time = (iso) => (Number.isNaN(Date.parse(iso)) ? "" : clock.format(new Date(iso)));
 const samePoint = (a, b) => a.lat === b.lat && a.lon === b.lon;
+const sameTime = (a, b) => a?.date === b?.date && a?.time === b?.time && a?.mode === b?.mode;
 const duration = (minutes) =>
   minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
 const changesText = (changes) => (changes ? `${changes} ${changes === 1 ? "change" : "changes"}` : "direct");
@@ -79,13 +86,13 @@ function storedPlaces() {
 }
 
 // null when there is no position to be had; also when the permission prompt is ignored
-function currentPosition() {
+function currentPosition(wait = LOCATE_TIMEOUT_MS + 1000) {
   return new Promise((resolve) => {
     if (!navigator.geolocation) {
       resolve(null);
       return;
     }
-    const timer = setTimeout(() => resolve(null), LOCATE_TIMEOUT_MS + 1000);
+    const timer = setTimeout(() => resolve(null), wait);
     const done = (value) => {
       clearTimeout(timer);
       resolve(value);
@@ -506,6 +513,7 @@ const action = `rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-gray-
 // a place tile: Home across, then the latest and the most visited side by side
 const tile = `flex min-h-[2.75rem] min-w-0 items-center gap-2 rounded-xl border border-gray-600 px-3 py-2 text-left text-sm font-medium leading-tight text-white hover:bg-gray-700 ${off} ${focus}`;
 const round = `flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full border border-gray-600 text-white hover:bg-gray-700 ${off} ${focus}`;
+const cross = `absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-lg text-gray-400 hover:text-white ${focus}`;
 const rowLabel = "w-10 flex-shrink-0 text-xs font-semibold uppercase tracking-wide text-gray-400";
 const notice = "mb-3 flex items-start gap-2 rounded-lg px-3 py-2 text-sm";
 
@@ -527,7 +535,12 @@ export default function Trip({ url, home, colors, active = true }) {
   const [draft, setDraft] = useState("");
   const [text, setText] = useState("");
   const [places, setPlaces] = useState(storedPlaces);
-  const [fromHere, setFromHere] = useState(true);
+  const [fromHere, setFromHere] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const [lost, setLost] = useState(false);
+  // the time chosen on the wheels; null is now
+  const [chosen, setChosen] = useState(null);
+  const [choosing, setChoosing] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
@@ -537,6 +550,11 @@ export default function Trip({ url, home, colors, active = true }) {
   const answered = useRef(0);
   const answer = useRef(null);
   const reveal = useRef(false);
+  const timeButton = useRef(null);
+  const position = useRef(null);
+  const searching = useRef(null);
+  // the last tap on From: an older search for the position no longer matters
+  const origin = useRef(0);
   const now = useNow(active ? result : null);
 
   // the answer to a new question is brought into view; a refreshed one stays where it is being read
@@ -578,10 +596,20 @@ export default function Trip({ url, home, colors, active = true }) {
     return () => controller.abort();
   }, [url, home, pass, active, keepPlaces]);
 
-  // a new question; a refresh or another origin is not one
-  const ask = (what, extra) => {
+  const locate = async (wait) => {
+    if (position.current && Date.now() - position.current.at < POSITION_TTL_MS) return position.current.point;
+    // a question asked while Here is still looking waits for the same answer
+    searching.current ??= currentPosition(wait);
+    const point = await searching.current;
+    searching.current = null;
+    position.current = point && { point, at: Date.now() };
+    return point;
+  };
+
+  // a new question; a refresh, another origin or another time is not one
+  const ask = (what) => {
     reveal.current = true;
-    return send(what, fromHere, { remember: true, ...extra });
+    return send({ ...what, ...(chosen && { when: chosen }) }, fromHere, { remember: true });
   };
 
   const send = async (what, here = fromHere, extra = {}) => {
@@ -591,11 +619,12 @@ export default function Trip({ url, home, colors, active = true }) {
     const turn = latest.current;
     setSending(true);
     setError(null);
+    setLost(false);
     const controller = new AbortController();
     let timeout;
     let status;
     try {
-      const found = here ? await currentPosition() : null;
+      const found = here ? await locate() : null;
       timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
       const response = await fetch(url, {
         method: "POST",
@@ -616,7 +645,13 @@ export default function Trip({ url, home, colors, active = true }) {
         return;
       }
       // kept with the answer: it must not change when the switch above does
-      setResult({ ...data, fromHere: Boolean(found), fellBack: here && !found });
+      setResult({ ...data, fromHere: Boolean(found) });
+      if (here && !found) {
+        setFromHere(false);
+        setLost(true);
+      }
+      // another time was said, or this one has passed: the row must not promise it
+      setChosen((current) => (current && !sameTime(current, data.when) ? null : current));
       answered.current += 1;
       keepPlaces(data.places);
       const candidates = [data.destination, ...data.others];
@@ -706,11 +741,36 @@ export default function Trip({ url, home, colors, active = true }) {
       ? `${place.name}, ${place.detail.split(",")[0]}`
       : place.name;
 
-  // the chosen side again asks for the position once more, when it could not be had
-  const startFrom = (here) => {
-    if (here === fromHere && !(here && result?.fellBack)) return;
+  const again = (here = fromHere, when = chosen ?? result.when) =>
+    send({ to: result.destination, when: when ?? undefined }, here);
+
+  const startFrom = async (here) => {
+    if (here === fromHere) return;
+    origin.current += 1;
+    const tap = origin.current;
     setFromHere(here);
-    if (result) send({ to: result.destination, when: result.when }, here);
+    setLost(false);
+    setLocating(here);
+    if (here) {
+      const question = latest.current;
+      const found = await locate(PERMISSION_WAIT_MS);
+      if (tap !== origin.current) return;
+      setLocating(false);
+      // a question asked in the meantime has waited for the position itself
+      if (question !== latest.current) return;
+      if (!found) {
+        setFromHere(false);
+        setLost(true);
+        return;
+      }
+    }
+    if (result && result.fromHere !== here) again(here);
+  };
+
+  const chooseTime = (when) => {
+    setChoosing(false);
+    setChosen(when);
+    if (result && !sameTime(when, result.when)) again(fromHere, when);
   };
 
   return (
@@ -734,7 +794,7 @@ export default function Trip({ url, home, colors, active = true }) {
                   fromHere === here ? "bg-white text-gray-900 shadow-sm" : "text-gray-400 hover:text-white"
                 }`}
               >
-                {label}
+                {here && locating ? "Locating…" : label}
               </button>
             ))}
           </div>
@@ -747,20 +807,67 @@ export default function Trip({ url, home, colors, active = true }) {
           }}
         >
           <span className={rowLabel}>To</span>
-          <input
-            aria-label="Where to"
-            placeholder="Where to?"
-            enterKeyHint="go"
-            maxLength={300}
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            className={field}
-          />
+          <div className="relative flex min-w-0 flex-1">
+            <input
+              aria-label="Where to"
+              placeholder="Where to?"
+              enterKeyHint="go"
+              maxLength={300}
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              className={`${field} ${text ? "pr-11" : ""}`}
+            />
+            {text && (
+              <button
+                type="button"
+                aria-label="Clear"
+                // the keyboard stays as it was: up while typing, down after speaking
+                onPointerDown={(event) => event.preventDefault()}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setText("")}
+                className={cross}
+              >
+                <XMarkIcon className="h-5 w-5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
           <button type="submit" disabled={sending} aria-label="Go" className={`${action} flex-shrink-0 px-3`}>
             <ArrowRightIcon className="h-5 w-5" aria-hidden="true" />
           </button>
         </form>
+        <div className="mt-2 flex items-center gap-2">
+          <span className={rowLabel}>When</span>
+          <div className="relative flex min-w-0 flex-1">
+            <button
+              ref={timeButton}
+              type="button"
+              aria-label={`When: ${chosen ? whenLabel(chosen) : "Now"}`}
+              aria-haspopup="dialog"
+              disabled={sending}
+              onClick={() => setChoosing(true)}
+              className={`flex min-h-[2.75rem] min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-gray-600 bg-gray-900 px-3 text-left text-white ${off} ${focus}`}
+            >
+              <span className="min-w-0 truncate">{chosen ? whenLabel(chosen) : "Now"}</span>
+              {!chosen && <ChevronDownIcon className="h-5 w-5 flex-shrink-0 text-gray-400" aria-hidden="true" />}
+            </button>
+            {chosen && (
+              <button type="button" aria-label="Clear time" disabled={sending} onClick={() => chooseTime(null)} className={`${cross} ${off}`}>
+                <XMarkIcon className="h-5 w-5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
       </div>
+      {choosing && (
+        <TimeSheet
+          value={chosen ?? result?.when}
+          onDone={chooseTime}
+          onClose={() => {
+            setChoosing(false);
+            timeButton.current?.focus();
+          }}
+        />
+      )}
 
       <div role="group" aria-label="Places" className="mb-4 grid grid-cols-2 gap-2">
         {[home, ...places].map((place) => {
@@ -784,6 +891,7 @@ export default function Trip({ url, home, colors, active = true }) {
       </div>
 
       {error && <Notice tone="error">{error}</Notice>}
+      {lost && <Notice>Couldn't get your position, starting from home. Allow location for this app, then tap Here again.</Notice>}
       {sending && !canRecord && <p className="mb-3 text-sm text-gray-400">Working…</p>}
 
       {!result && sending && <Loading />}
@@ -819,7 +927,7 @@ export default function Trip({ url, home, colors, active = true }) {
                 className={round}
                 // it would ask for this destination again and throw away the answer on its way
                 disabled={sending}
-                onClick={() => send({ to: destination, when: result.when })}
+                onClick={() => again()}
               >
                 <ArrowPathIcon className={`h-5 w-5 ${sending ? "animate-spin" : ""}`} aria-hidden="true" />
               </button>
@@ -836,7 +944,7 @@ export default function Trip({ url, home, colors, active = true }) {
                       className={chip}
                       disabled={sending}
                       onClick={() =>
-                        send({ to: place, when: result.when }, fromHere, {
+                        send({ to: place, when: chosen ?? result.when }, fromHere, {
                           remember: true,
                           // the one shown first was not meant
                           instead: { name: destination.name, lat: destination.lat, lon: destination.lon },
@@ -849,7 +957,6 @@ export default function Trip({ url, home, colors, active = true }) {
               </div>
             )}
           </div>
-          {result.fellBack && <Notice>Couldn't get your position, starting from home.</Notice>}
           {!result.timeUnderstood && <Notice>Time not understood, showing from now.</Notice>}
           {result.notice === "time_passed" && <Notice>That time has passed, showing from now.</Notice>}
           <Blocks blocks={result.blocks} colors={colors} now={now} />

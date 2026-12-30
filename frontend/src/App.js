@@ -975,7 +975,11 @@ export default function ScheduleList() {
                 key={option.key}
                 type="button"
                 aria-pressed={kind === option.key}
-                onClick={() => setKind(option.key)}
+                onClick={() => {
+                  setKind(option.key);
+                  // another list: start reading it from its first card
+                  window.scrollTo(0, 0);
+                }}
                 className={classNames(
                   "flex min-h-[48px] flex-1 flex-col items-center justify-center rounded-full text-xs font-semibold transition-colors duration-150",
                   kind === option.key

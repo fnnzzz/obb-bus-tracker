@@ -28,7 +28,10 @@ function mockBoards(boards) {
 
 const requested = () => global.fetch.mock.calls.map(([url]) => new URL(url));
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  window.scrollTo = jest.fn();
+});
 
 afterEach(() => {
   delete window.IntersectionObserver;
@@ -378,6 +381,16 @@ describe("the transport switch at the bottom", () => {
     fireEvent.click(filter("All"));
     expect(headings()).toHaveLength(6);
     expect(screen.getByTestId("departure-t")).toBeInTheDocument();
+  });
+
+  test("every choice starts from the top of the list", () => {
+    mockBoards({});
+    render(<App />);
+    expect(window.scrollTo).not.toHaveBeenCalled();
+    fireEvent.click(filter("Trains"));
+    expect(window.scrollTo).toHaveBeenLastCalledWith(0, 0);
+    fireEvent.click(filter("All"));
+    expect(window.scrollTo).toHaveBeenCalledTimes(2);
   });
 
   test("the choice stays when the tab changes", () => {
