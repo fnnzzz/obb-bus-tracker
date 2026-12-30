@@ -789,8 +789,13 @@ export default function ScheduleList() {
 
   return (
     <div
-      className={classNames("my-0 mx-auto p-3", !onTrip && "pb-24")}
-      style={{ maxWidth: 400 }}
+      className="my-0 mx-auto p-3"
+      // the insets keep clear of the status bar and of what is fixed to the bottom
+      style={{
+        maxWidth: 400,
+        paddingTop: "calc(0.75rem + env(safe-area-inset-top))",
+        paddingBottom: `calc(${onTrip ? "0.75rem" : "6rem"} + env(safe-area-inset-bottom))`,
+      }}
     >
       {/* Tab Navigation */}
       <div className="mb-3">
@@ -959,11 +964,11 @@ export default function ScheduleList() {
         <nav
           aria-label="Transport"
           className="fixed inset-x-0 bottom-0 z-10 border-t border-gray-700/70 bg-gray-900/95 backdrop-blur"
-          style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
         >
+          {/* side space and pill shape keep the end buttons out of rounded screen corners */}
           <div
-            className="mx-auto flex gap-1 px-3 py-2"
-            style={{ maxWidth: 400 }}
+            className="mx-auto flex gap-1 px-5 pt-2"
+            style={{ maxWidth: 400, paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}
           >
             {kinds.map((option) => (
               <button
@@ -972,7 +977,7 @@ export default function ScheduleList() {
                 aria-pressed={kind === option.key}
                 onClick={() => setKind(option.key)}
                 className={classNames(
-                  "flex min-h-[48px] flex-1 flex-col items-center justify-center rounded-xl text-xs font-semibold transition-colors duration-150",
+                  "flex min-h-[48px] flex-1 flex-col items-center justify-center rounded-full text-xs font-semibold transition-colors duration-150",
                   kind === option.key
                     ? "bg-white text-gray-900"
                     : "text-gray-400 active:bg-gray-800",
