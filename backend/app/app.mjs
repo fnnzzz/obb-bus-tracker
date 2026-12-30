@@ -1,4 +1,4 @@
-import { differenceInMinutes, parse } from "date-fns";
+import { parse } from "date-fns";
 import { formatInTimeZone, zonedTimeToUtc } from "date-fns-tz";
 import oebb from "oebb-api";
 
@@ -29,47 +29,65 @@ const stationsHashMap = {
 };
 
 const VIENNA_TZ = "Europe/Vienna";
+const MAX_PAST_MIN = 10;
+// The station board selects by timetable time, so ask from further back to catch
+// late ones; the limit leaves room for those that turn out to have left already.
+const LOOKBACK_MIN = 30;
+const MAX_JOURNEYS = 40;
 
-var options = oebb.getStationBoardDataOptions();
-options.time = formatInTimeZone(new Date(), VIENNA_TZ, "HH:mm");
+// Computed per request: a warm Lambda must not keep the time it started with.
+export const boardTime = (now, past) => {
+  const since = new Date(now.getTime() - past * 60000);
+  return {
+    time: formatInTimeZone(since, VIENNA_TZ, "HH:mm"),
+    date: formatInTimeZone(since, VIENNA_TZ, "dd.MM.yyyy"),
+  };
+};
 
-const getProcessedResponse = async (from, to, count = 5) => {
+const departureTime = (j) => {
+  // `rt` exists if is delayed; a cancelled one has no real-time value
+  const dateTime = j.rt?.dlt ? `${j.rt.dld} ${j.rt.dlt}` : `${j.da} ${j.ti}`;
+  return zonedTimeToUtc(
+    parse(dateTime, "dd.MM.yyyy HH:mm", new Date()),
+    VIENNA_TZ,
+  ).getTime();
+};
+
+// `diff` is minutes since departure by the clock, so a bus leaving this minute is 0.
+export const toDepartures = (journeys, now, { count = 5, past = 0 } = {}) => {
+  const list = journeys
+    .map((j) => {
+      const at = departureTime(j);
+      return { ...j, at, diff: Math.floor(now.getTime() / 60000) - at / 60000 };
+    })
+    .filter((j) => j.diff <= past)
+    .sort((a, b) => b.diff - a.diff);
+
+  return [
+    ...list.filter((j) => j.diff > 0),
+    ...list.filter((j) => j.diff <= 0).slice(0, count),
+  ];
+};
+
+const getProcessedResponse = async (from, to, count, past) => {
   const fromId = stationsHashMap[from];
   const toId = stationsHashMap[to];
 
   if (!fromId || !toId) throw "Incorrect `from` or `to`";
 
+  const now = new Date();
+  const { time, date } = boardTime(now, Math.max(past, LOOKBACK_MIN));
+  const options = oebb.getStationBoardDataOptions();
   options.evaId = fromId;
   options.dirInput = toId;
+  options.time = time;
+  options.dateBegin = date;
+  options.dateEnd = date;
+  options.maxJourneys = MAX_JOURNEYS;
 
-  return oebb.getStationBoardData(options).then((obbResponse) => {
-    return obbResponse.journey
-      .map((j) => {
-        // `rt` exists if is delayed
-        const apiDateTimeString = j.rt
-          ? `${j.rt.dld} ${j.rt.dlt}`
-          : `${j.da} ${j.ti}`;
-        const apiDateTime = parse(
-          apiDateTimeString,
-          "dd.MM.yyyy HH:mm",
-          new Date(),
-        );
-
-        const apiUtcTime = zonedTimeToUtc(apiDateTime, VIENNA_TZ);
-        const localTime = new Date();
-
-        const timeDifferenceMinutes = differenceInMinutes(
-          localTime,
-          apiUtcTime,
-          { roundingMethod: "round" },
-        );
-
-        return { ...j, diff: timeDifferenceMinutes };
-      })
-      .sort((a, b) => b.diff - a.diff)
-      .map((a) => ({ ...a, diff: a.diff }))
-      .slice(0, count);
-  });
+  const board = await oebb.getStationBoardData(options);
+  // no `journey` at all means nothing leaves from here
+  return toDepartures(board.journey ?? [], now, { count, past });
 };
 
 export const defaultHandler = async (event, context) => {
@@ -78,9 +96,13 @@ export const defaultHandler = async (event, context) => {
 
   const [from, to] = event?.queryStringParameters?.route.split("-");
   const count = parseInt(event?.queryStringParameters?.count) || 5;
+  const past = Math.min(
+    Math.max(parseInt(event?.queryStringParameters?.past) || 0, 0),
+    MAX_PAST_MIN,
+  );
 
   try {
-    const processedResponse = await getProcessedResponse(from, to, count);
+    const processedResponse = await getProcessedResponse(from, to, count, past);
     responseBody = JSON.stringify(processedResponse);
     responseCode = 200;
   } catch (e) {
