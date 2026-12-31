@@ -5,7 +5,7 @@ WIEN MOBILE / REGIO
 
 ## Demo
 
-Check out the live demo [here](https://d1vlvmzdvhw8b.cloudfront.net).
+Check out the live demo [here](https://d2tuziv4m8kymp.cloudfront.net).
 
 ## Features
 

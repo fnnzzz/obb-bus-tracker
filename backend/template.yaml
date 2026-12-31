@@ -21,6 +21,15 @@ Globals:
       AllowOrigin: "'*'"
       # AllowCredentials: true  Uncomment only if you choose a specific origin instead of the * wildcard.
 
+Parameters:
+  SiteOrigin:
+    Type: String
+    Default: ''
+    Description: Origin of the web app, like https://xxxx.cloudfront.net. The trip planner is created only when it is set.
+
+Conditions:
+  HasTrip: !Not [!Equals [!Ref SiteOrigin, '']]
+
 Resources:
   ObbInfoFunction:
     Type: AWS::Serverless::Function # More info about Function Resource: https://github.com/awslabs/serverless-application-model/blob/master/versions/2016-10-31.md#awsserverlessfunction
@@ -50,6 +59,74 @@ Resources:
       #       Path: /
       #       Method: GET
 
+  TripFunction:
+    Type: AWS::Serverless::Function
+    Condition: HasTrip
+    Properties:
+      CodeUri: trip/
+      Handler: app.handler
+      Runtime: nodejs24.x
+      Architectures:
+      - x86_64
+      Timeout: 40
+      MemorySize: 256
+      ReservedConcurrentExecutions: 2
+      Environment:
+        Variables:
+          PASSPHRASE_PARAM: /obb/trip-passphrase
+          OPENAI_KEY_PARAM: /obb/openai-api-key
+          GROQ_KEY_PARAM: /obb/groq-api-key
+          PLACES_TABLE: !Ref TripPlacesTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource:
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/obb/trip-passphrase
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/obb/openai-api-key
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/obb/groq-api-key
+            - Effect: Allow
+              Action:
+                - dynamodb:Scan
+                - dynamodb:UpdateItem
+              Resource: !GetAtt TripPlacesTable.Arn
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref TripLogGroup
+      FunctionUrlConfig:
+        AuthType: NONE
+        InvokeMode: BUFFERED
+        Cors:
+          AllowOrigins:
+            - !Ref SiteOrigin
+          AllowMethods:
+            - POST
+          AllowHeaders:
+            - content-type
+            - x-passphrase
+          MaxAge: 3600
+
+  # where the family has asked to go, shared by every phone
+  TripPlacesTable:
+    Type: AWS::DynamoDB::Table
+    Condition: HasTrip
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+
+  TripLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: HasTrip
+    Properties:
+      RetentionInDays: 14
+
   ApplicationResourceGroup:
     Type: AWS::ResourceGroups::Group
     Properties:
@@ -63,7 +140,6 @@ Resources:
       ResourceGroupName:
         Ref: ApplicationResourceGroup
       AutoConfigurationEnabled: 'true'
-Outputs:
   # ServerlessRestApi is an implicit API created out of Events key under Serverless::Function
   # Find out more about other implicit resources you can reference within SAM
   # https://github.com/awslabs/serverless-application-model/blob/master/docs/internals/generated_resources.rst#api
@@ -75,3 +151,7 @@ Outputs:
   ObbInfoFunction:
     Description: Default Handler Function ARN
     Value: !GetAtt ObbInfoFunction.Arn
+  TripFunctionUrlEndpoint:
+    Condition: HasTrip
+    Description: Trip planner Function URL
+    Value: !GetAtt TripFunctionUrl.FunctionUrl

@@ -10,6 +10,7 @@ const mockGeolocation = {
 describe('Geolocation-based tab selection', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    localStorage.clear();
     // Set up default navigator mock
     Object.defineProperty(global.navigator, 'geolocation', {
       value: mockGeolocation,
