@@ -54,8 +54,13 @@ const show = () => render(<Trip url={URL_} home={home} colors={{ U1: "bg-red-600
 const signIn = () => localStorage.setItem("obb.trip.pass", "right-passphrase");
 const flush = () => act(async () => {});
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  // shortly before the journeys above: one that has left is not shown
+  jest.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-30T14:05:00Z"));
+});
 afterEach(() => {
+  jest.restoreAllMocks();
   jest.useRealTimers();
   delete global.navigator.mediaDevices;
   delete global.MediaRecorder;
@@ -162,8 +167,13 @@ test("says how soon to leave, and keeps counting", async () => {
   await screen.findByText("Leave in 4 min");
   await wait(4 * 60000);
   expect(screen.getByText("Leave now")).toBeInTheDocument();
+  // gone, unless somebody is reading it on the way
+  fireEvent.click(screen.getByRole("button", { name: /15:12 → 15:34/ }));
   await wait(2 * 60000);
   expect(screen.getByText("Left 2 min ago")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /15:12 → 15:34/ }));
+  expect(screen.queryByText("15:12 → 15:34")).not.toBeInTheDocument();
+  expect(screen.getByText("All of these have left")).toBeInTheDocument();
 });
 
 test("a journey far ahead shows no countdown, a cancelled one says so", async () => {
@@ -762,6 +772,7 @@ const mic = () => screen.getByTestId("mic");
 
 function startMic() {
   jest.useFakeTimers();
+  jest.setSystemTime(new Date("2026-12-30T14:05:00Z"));
   signIn();
   server([200, answer({ heard: "кіно" })]);
   const device = microphone();
@@ -866,6 +877,7 @@ test("says when the microphone is blocked, and hides the button where there is n
 
 test("leaving the Trip tab throws the recording away", async () => {
   jest.useFakeTimers();
+  jest.setSystemTime(new Date("2026-12-30T14:05:00Z"));
   signIn();
   server([200, answer()]);
   const device = microphone();
@@ -941,6 +953,7 @@ describe("inside the app", () => {
 
   test("looking for the location again after a break does not move away from Trip", async () => {
     jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-12-30T14:05:00Z"));
     process.env.REACT_APP_TRIP_URL = URL_;
     const getCurrentPosition = jest.fn();
     Object.defineProperty(global.navigator, "geolocation", { configurable: true, value: { getCurrentPosition } });
@@ -1038,4 +1051,198 @@ test("an answer that comes while typing does not open suggestions for what was h
   await act(async () => replies[0](200, answer({ heard: "Karlsplatz" })));
   await waitFor(() => expect(screen.getByLabelText("Where to")).toHaveValue("Karlsplatz"));
   expect(suggested()).toEqual([]);
+});
+
+describe("an answer that is being looked at does not grow old", () => {
+  const at = (minutes) => new Date(Date.parse("2026-12-30T14:00:00Z") + minutes * 60000).toISOString();
+  // leaves the door at `door`, the bus goes four minutes later
+  const trip = (door, line = "255") => ({
+    departAt: at(door), arriveAt: at(door + 40), minutes: 40, changes: 0, walkMinutes: 4, cancelled: false,
+    legs: [
+      { kind: "walk", line: null, from: "", to: "Rodaun", departAt: at(door), arriveAt: at(door + 4), minutes: 4, delayMin: 0 },
+      { kind: "bus", line, from: "Rodaun", to: "Liesing", departAt: at(door + 4), arriveAt: at(door + 40), minutes: 36, delayMin: 0 },
+    ],
+  });
+  const block = (label, ...journeys) => ({ label, journeys, failed: false });
+  const clock = (minutes) => new Intl.DateTimeFormat("de-AT", { timeZone: "Europe/Vienna", hour: "2-digit", minute: "2-digit" }).format(new Date(at(minutes)));
+  const card = (door) => screen.queryByRole("button", { name: new RegExp(`${clock(door)} → `) });
+  const NEW = answer({ blocks: [block("Now", trip(20, "259"), trip(25, "259"))] });
+  const visibility = (value) => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  };
+  const unlock = async () => {
+    visibility("hidden");
+    visibility("visible");
+    await flush();
+  };
+
+  // asked at 15:00 by the first tap; the later questions are the quiet ones
+  const open = async (journeys, ...later) => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date(at(0)));
+    signIn();
+    server([200, answer({ blocks: [block("Now", ...journeys)] })], ...later);
+    show();
+    fireEvent.click(screen.getByRole("button", { name: "Home" }));
+    await flush();
+  };
+  afterEach(() => delete document.visibilityState);
+
+  test("a journey stays while one walks to its stop, and goes when the bus has left", async () => {
+    await open([trip(1), trip(10), trip(12), trip(14), trip(16)], [200, NEW]);
+    await wait(3 * 60000);
+    expect(card(1)).toBeInTheDocument();
+    expect(card(1)).toHaveTextContent("Bus leaves in 2 min");
+    await wait(3 * 60000);
+    expect(card(1)).not.toBeInTheDocument();
+    expect(card(10)).toBeInTheDocument();
+    expect(asked).toHaveBeenCalledTimes(1); // four are left
+  });
+
+  test("with three left the same question is asked again, quietly", async () => {
+    await open([trip(1), trip(10), trip(12), trip(14)], [200, NEW]);
+    await wait(6 * 60000);
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(sent(1)).toMatchObject({ to: { name: "Apollo" }, from: { lat: home.lat, lon: home.lon } });
+    expect(sent(1).remember).toBeUndefined();
+    expect(card(20)).toBeInTheDocument();
+    expect(card(10)).not.toBeInTheDocument();
+  });
+
+  test("it is not asked while somebody may be walking to a stop, but afterwards", async () => {
+    await open([trip(1), trip(5), trip(30)], [200, NEW]);
+    await wait(6 * 60000 + 30000); // 15:06: the first has left, the second is walked to
+    expect(card(1)).not.toBeInTheDocument();
+    expect(asked).toHaveBeenCalledTimes(1);
+    await wait(4 * 60000);
+    expect(asked).toHaveBeenCalledTimes(2);
+  });
+
+  test("an open card holds everything back", async () => {
+    await open([trip(1), trip(10)], [200, NEW]);
+    fireEvent.click(card(1));
+    await wait(7 * 60000);
+    await unlock();
+    expect(card(1)).toBeInTheDocument();
+    expect(asked).toHaveBeenCalledTimes(1);
+    fireEvent.click(card(1)); // closed: gone, and the question is due
+    await wait(20000);
+    expect(card(1)).not.toBeInTheDocument();
+    expect(asked).toHaveBeenCalledTimes(2);
+  });
+
+  test("unlocking the phone brings the answer up to date, unless it is fresh", async () => {
+    await open([trip(10), trip(12), trip(14), trip(16)], [200, NEW]);
+    await unlock();
+    expect(asked).toHaveBeenCalledTimes(1);
+    await wait(60000);
+    await unlock();
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(card(20)).toBeInTheDocument();
+  });
+
+  test("nothing is asked while something is typed; words left from the question do not count", async () => {
+    await open([trip(10), trip(12)], [200, NEW]);
+    await type("Karls");
+    await wait(60000);
+    await unlock();
+    expect(asked).toHaveBeenCalledTimes(1);
+    fireEvent.blur(screen.getByLabelText("Where to"));
+    await wait(20000);
+    expect(asked).toHaveBeenCalledTimes(2);
+  });
+
+  test("a time that was chosen but could not be asked for is not thrown away", async () => {
+    await open([trip(10), trip(12)], [502, { error: "routing" }], [200, NEW]);
+    fireEvent.click(screen.getByRole("button", { name: /^When:/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await flush();
+    const row = screen.getByRole("button", { name: /^When:/ }).getAttribute("aria-label");
+    expect(row).not.toBe("When: Now");
+    const count = asked.mock.calls.length;
+    await wait(60000);
+    await unlock();
+    expect(asked).toHaveBeenCalledTimes(count);
+    expect(screen.getByRole("button", { name: /^When:/ })).toHaveAttribute("aria-label", row);
+  });
+
+  test("an answer that comes when a card has been opened meanwhile is not used", async () => {
+    await open([trip(10), trip(12)]);
+    const replies = deferred();
+    await wait(60000);
+    await unlock();
+    expect(replies).toHaveLength(1);
+    fireEvent.click(card(10));
+    await act(async () => replies[0](200, NEW));
+    expect(card(10)).toBeInTheDocument();
+    expect(card(20)).not.toBeInTheDocument();
+  });
+
+  test("a refresh that fails changes nothing and says nothing, and is tried again", async () => {
+    await open([trip(10), trip(12)], [502, { error: "routing" }], [200, NEW]);
+    await wait(60000);
+    await unlock();
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(card(10)).toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't get journeys/)).not.toBeInTheDocument();
+    await wait(20000);
+    expect(asked).toHaveBeenCalledTimes(3);
+    expect(card(20)).toBeInTheDocument();
+  });
+
+  test("a quiet refresh does not move the page, not even after a question that failed", async () => {
+    const scrolled = jest.fn();
+    window.HTMLElement.prototype.scrollIntoView = scrolled;
+    await open([trip(10), trip(12)], [404, { error: "no_place" }], [200, NEW]);
+    const input = await type("Nowhere");
+    fireEvent.submit(input);
+    await flush();
+    scrolled.mockClear();
+    await wait(60000);
+    await unlock();
+    expect(card(20)).toBeInTheDocument();
+    expect(scrolled).not.toHaveBeenCalled();
+    delete window.HTMLElement.prototype.scrollIntoView;
+  });
+
+  test("a refresh by hand keeps the card open that is in the new answer too", async () => {
+    await open([trip(10), trip(12)], [200, answer({ blocks: [block("Now", trip(12), trip(20))] })], [200, NEW]);
+    fireEvent.click(card(10));
+    fireEvent.click(card(12));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await flush();
+    expect(card(12)).toHaveAttribute("aria-expanded", "true");
+    expect(card(10)).not.toBeInTheDocument();
+    // the card that is gone holds nothing back
+    fireEvent.click(card(12));
+    await wait(60000);
+    await unlock();
+    expect(asked).toHaveBeenCalledTimes(3);
+  });
+
+  test("a block that could not be loaded does not replace a good one", async () => {
+    await open([trip(10), trip(12)], [200, answer({ blocks: [{ label: "Now", journeys: [], failed: true }] })]);
+    await wait(60000);
+    await unlock();
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(card(10)).toBeInTheDocument();
+    expect(screen.queryByText("Couldn't load this one")).not.toBeInTheDocument();
+  });
+
+  test("a trip from here is not asked again by itself: it would need a new position", async () => {
+    const getCurrentPosition = jest.fn((found) => found({ coords: { latitude: 48.2, longitude: 16.37 } }));
+    Object.defineProperty(global.navigator, "geolocation", { configurable: true, value: { getCurrentPosition } });
+    await open([trip(1), trip(10)], [200, answer({ blocks: [block("Now", trip(1), trip(10))] })], [200, NEW]);
+    fireEvent.click(screen.getByRole("button", { name: "From here" }));
+    await flush();
+    const count = asked.mock.calls.length;
+    await wait(7 * 60000);
+    await unlock();
+    expect(card(1)).not.toBeInTheDocument();
+    expect(asked).toHaveBeenCalledTimes(count);
+    delete global.navigator.geolocation;
+  });
 });

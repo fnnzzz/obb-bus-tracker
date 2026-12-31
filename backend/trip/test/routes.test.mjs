@@ -167,7 +167,7 @@ test('leave at: one block at that time', async () => {
 const home = { lat: 48.1328, lon: 16.2627 };
 const LIESING = 'at:49:788';
 const clock = (minutes) => viennaDateTime(new Date(at(minutes))).time;
-const regionalBus = (line, depart, arrive) => ({ id: `${line}-${depart}`, pr: `Bus ${line}`, ti: clock(depart), ati: clock(arrive), da: '30.12.2026', rt: false });
+const regionalBus = (line, depart, arrive) => ({ id: `${line}-${depart}`, pr: `Bus ${line}`, ti: clock(depart), ati: clock(arrive), da: '30.12.2026', rt: false, lastStop: 'Wien Liesing Bahnhof (Liesinger Platz)' });
 
 // `direct` answers for home, `fromLiesing` for the station, `buses` are on the board of Rodaun
 const network = ({ direct, fromLiesing = () => [], buses = [] }) => {

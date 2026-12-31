@@ -4,7 +4,7 @@ import { join, loadBuses, stopsNear } from '../regional.mjs';
 
 const rodaun = { lat: 48.1328, lon: 16.2627 };
 const vienna = (time, date = '2026-12-31') => Date.parse(`${date}T${time}:00+01:00`);
-const run = (id, line, ti, ati, extra = {}) => ({ id, pr: `Bus ${line}`, ti, ati, da: '31.12.2026', rt: false, ...extra });
+const run = (id, line, ti, ati, extra = {}) => ({ id, pr: `Bus ${line}`, ti, ati, da: '31.12.2026', rt: false, lastStop: 'Wien Liesing Bahnhof (Liesinger Platz)', ...extra });
 const late = (minutes, dlt, dld = '31.12.2026') => ({ rt: { status: null, dlm: String(minutes), dlt, dld } });
 const board = (...journey) => async () => ({ ok: true, text: async () => `\njourneysObj = ${JSON.stringify({ stationName: 'Wien Rodaun', journey })}\n` });
 
@@ -32,6 +32,10 @@ test('asks the board of the stop for buses to Liesing, in Vienna time', async ()
 test('keeps the regional buses only: the routing engine knows the others itself', async () => {
   const buses = await load(run('1', '60A', '09:43', '09:50'), run('2', '259', '09:57', '10:06'), run('3', 'N61', '10:00', '10:05'));
   assert.deepEqual(buses.map((bus) => bus.line), ['259']);
+});
+
+test('a bus that goes on beyond Liesing does not tell when it gets there', async () => {
+  assert.deepEqual(await load(run('1', '259', '09:57', '10:20', { lastStop: 'Wien Alterlaa' })), []);
 });
 
 test('a delay moves both the departure and the arrival', async () => {

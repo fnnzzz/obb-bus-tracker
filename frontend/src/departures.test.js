@@ -53,6 +53,12 @@ function mockGeolocation() {
     });
   return {
     getCurrentPosition,
+    at: answer,
+    // the answer to the request made that many times ago
+    late: (back, latitude, longitude) =>
+      act(() => {
+        getCurrentPosition.mock.calls[getCurrentPosition.mock.calls.length - 1 - back][0]({ coords: { latitude, longitude } });
+      }),
     atHome: () => answer(48.1322819, 16.2630222),
     inTown: () => answer(48.2, 16.37),
   };
@@ -449,5 +455,351 @@ describe("the transport switch at the bottom", () => {
     fireEvent.click(tab("Trip"));
     expect(screen.queryByRole("navigation", { name: "Transport" })).not.toBeInTheDocument();
     delete process.env.REACT_APP_TRIP_URL;
+  });
+});
+
+describe("on the way home the page opens at the nearest station", () => {
+  const HAUPTBAHNHOF = [48.185, 16.378];
+  let shown;
+
+  beforeEach(() => {
+    shown = [];
+    Element.prototype.scrollIntoView = function () {
+      shown.push(this.dataset.route);
+    };
+    // nothing further down is ever seen on its own
+    window.IntersectionObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  });
+  afterEach(() => {
+    delete Element.prototype.scrollIntoView;
+    jest.restoreAllMocks();
+  });
+
+  const open = () => {
+    const location = mockGeolocation();
+    mockBoards({});
+    render(<App />);
+    return location;
+  };
+  const settle = () => act(async () => {});
+  // one after the other: React cannot be tested with two at a time
+  const answerAll = async (calls) => {
+    for (const call of calls) await call.answer([]);
+  };
+  const last = () => shown[shown.length - 1];
+
+  test("at Hauptbahnhof its card is loaded and brought up", async () => {
+    const location = open();
+    location.at(...HAUPTBAHNHOF);
+    expect(tab("To Home")).toHaveAttribute("aria-current", "page");
+    expect(last()).toBe("hauptbahnhof-liesing_bhf");
+    expect(requested().map((u) => u.searchParams.get("route"))).toContain("hauptbahnhof-liesing_bhf");
+    await settle();
+    expect(new Set(shown)).toEqual(new Set(["hauptbahnhof-liesing_bhf"]));
+  });
+
+  test("a station is found from a good walk away, and the nearest one wins", async () => {
+    const location = open();
+    location.at(48.186, 16.322); // between Meidling, Hietzing and Westbahnhof
+    expect(last()).toBe("hietzing-rodaun_tram");
+    await settle();
+  });
+
+  test("after the ride the page goes back up to the bus from Liesing", async () => {
+    const location = open();
+    location.at(...HAUPTBAHNHOF);
+    await settle();
+    const count = shown.length;
+    window.scrollTo.mockClear();
+    fireEvent.click(tab("To Home"));
+    location.at(48.1347, 16.2843); // Liesing
+    await settle();
+    expect(shown.slice(count).every((route) => route === "hauptbahnhof-liesing_bhf")).toBe(true); // the place known before
+    expect(window.scrollTo).toHaveBeenLastCalledWith(0, 0);
+  });
+
+  test("unlocked at home after the ride, From Home opens at its top", async () => {
+    const clock = jest.spyOn(Date, "now");
+    const start = Date.now();
+    const location = open();
+    location.at(...HAUPTBAHNHOF);
+    await settle();
+    window.scrollTo.mockClear();
+    const unlock = () => {
+      for (const value of ["hidden", "visible"]) {
+        Object.defineProperty(document, "visibilityState", { configurable: true, value });
+        act(() => {
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+      }
+    };
+    clock.mockReturnValue(start + 11 * 60000);
+    unlock();
+    location.atHome();
+    await settle();
+    expect(tab("From Home")).toHaveAttribute("aria-current", "page");
+    expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+    // a list that was there already is left where it is
+    window.scrollTo.mockClear();
+    clock.mockReturnValue(start + 22 * 60000);
+    unlock();
+    location.atHome();
+    await settle();
+    expect(location.getCurrentPosition).toHaveBeenCalledTimes(3);
+    expect(window.scrollTo).not.toHaveBeenCalled();
+    clock.mockRestore();
+  });
+
+  test("the page stays where it is when no station is near", async () => {
+    localStorage.setItem("obb.tab", "to-home");
+    const location = open();
+    location.at(48.2418, 16.4346); // Donauzentrum
+    await settle();
+    expect(tab("To Home")).toHaveAttribute("aria-current", "page");
+    expect(shown).toEqual([]);
+    expect(window.scrollTo).not.toHaveBeenCalled();
+  });
+
+  test("it follows the card while those above it load, then leaves the page alone", async () => {
+    const location = mockGeolocation();
+    const calls = deferBoards();
+    render(<App />);
+    location.at(48.1745, 16.334); // Meidling, the sixth card
+    const answer = (route) => answerAll(calls.filter((call) => call.route === route));
+    // every card above it is asked for at once, or it would grow later
+    const above = ["liesing-rodaun_bus", "westbahnhof-rodaun_tram", "spitalskirche-liesing", "hauptbahnhof-liesing_bhf", "prater_bhf-liesing_bhf"];
+    expect(calls.map((call) => call.route)).toEqual(expect.arrayContaining([...above, "meidling-pdorf"]));
+    await answer("meidling-pdorf");
+    for (const route of above) {
+      const before = shown.length;
+      await answer(route);
+      expect(shown.length).toBeGreaterThan(before);
+    }
+    expect(last()).toBe("meidling-pdorf");
+    const done = shown.length;
+    fireEvent.click(screen.getByLabelText(/Refresh .*Hauptbahnhof/));
+    await answer("hauptbahnhof-liesing_bhf");
+    expect(shown).toHaveLength(done);
+  });
+
+  test("boards from earlier do not end the following", async () => {
+    const clock = jest.spyOn(Date, "now");
+    const start = Date.now();
+    localStorage.setItem("obb.tab", "to-home");
+    const location = mockGeolocation();
+    const calls = deferBoards();
+    render(<App />);
+    location.at(48.2418, 16.4346); // no station
+    await answerAll([...calls]);
+    clock.mockReturnValue(start + 5 * 60000);
+    const old = calls.length;
+    fireEvent.click(tab("To Home"));
+    location.at(...HAUPTBAHNHOF);
+    const before = shown.length;
+    expect(before).toBeGreaterThan(0);
+    await answerAll(calls.slice(old));
+    expect(shown.length).toBeGreaterThan(before);
+    clock.mockRestore();
+  });
+
+  test("a page somebody is using is not moved, but a tap on To Home asks again where we are", async () => {
+    const location = open();
+    fireEvent.pointerDown(document.body);
+    location.at(...HAUPTBAHNHOF);
+    await settle();
+    expect(shown).toEqual([]);
+    fireEvent.pointerDown(tab("To Home"));
+    fireEvent.click(tab("To Home"));
+    expect(location.getCurrentPosition).toHaveBeenCalledTimes(2);
+    // not one the phone remembers from the station before
+    expect(location.getCurrentPosition.mock.calls[1][2].maximumAge).toBe(0);
+    location.late(1, 48.1322819, 16.2630222); // the first request answers at last: we were at home
+    expect(tab("To Home")).toHaveAttribute("aria-current", "page");
+    expect(last()).toBe("hauptbahnhof-liesing_bhf");
+    location.at(48.1745, 16.334); // Meidling by now
+    expect(last()).toBe("meidling-pdorf");
+    expect(tab("To Home")).toHaveAttribute("aria-current", "page");
+    await settle();
+  });
+
+  test("a tap on To Home at home stays on To Home", async () => {
+    const location = open();
+    location.atHome();
+    fireEvent.click(tab("To Home"));
+    location.atHome();
+    await settle();
+    expect(tab("To Home")).toHaveAttribute("aria-current", "page");
+    expect(shown).toEqual([]);
+  });
+});
+
+describe("buses from Liesing under what arrives there", () => {
+  const bus = (id, ti, inMinutes = 40) => departure(id, inMinutes, { pr: "Bus 255", ti, lastStop: "Wien Rodaun", ati: "" });
+  const train = departure("t", 20, { pr: "S 3", ti: "13:00", ati: "13:14", lastStop: "Wien Liesing Bahnhof" });
+  const open = (route) => {
+    localStorage.setItem("obb.tab", "to-home");
+    mockBoards({
+      [route]: [train],
+      "liesing-rodaun_bus": [bus("b0", "13:13"), bus("b1", "13:15"), bus("b2", "13:18"), bus("b3", "13:40")],
+      "liesing_bhf-hauptbahnhof": [departure("s", 40, { pr: "S 1", ti: "13:19" })],
+    });
+    render(<App />);
+  };
+
+  test.each(["hauptbahnhof-liesing_bhf", "prater_bhf-liesing_bhf", "spitalskirche-liesing", "atzgersdorf-liesing"])(
+    "%s shows the ones to catch, the ones that may be missed are marked, and no trains into town",
+    async (route) => {
+      open(route);
+      const row = within(await screen.findByTestId("departure-t"));
+      expect(row.getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
+        "Show bus 255 at 13:15, tight connection",
+        "Show bus 255 at 13:18",
+      ]);
+      // enough of them for the last train on the card
+      const asked = requested().filter((u) => u.searchParams.get("route") === "liesing-rodaun_bus");
+      expect(asked.map((u) => u.searchParams.get("count"))).toEqual(["30"]);
+    },
+  );
+
+  test("a train that goes on is met in Liesing, not at its last stop", async () => {
+    localStorage.setItem("obb.tab", "to-home");
+    const through = (id, extra) => departure(id, 20, { pr: "REX 1", ti: "12:49", ati: "13:39", lastStop: "Wr.Neustadt Hbf", ...extra });
+    mockBoards({
+      "hauptbahnhof-liesing_bhf": [through("known", { there: "13:14" }), through("unknown")],
+      "liesing-rodaun_bus": [bus("b1", "13:15"), bus("b2", "13:18"), bus("b3", "13:40")],
+    });
+    render(<App />);
+    const known = within(await screen.findByTestId("departure-known"));
+    expect(known.getByText("Liesing 13:14")).toBeInTheDocument();
+    expect(known.getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Show bus 255 at 13:15, tight connection",
+      "Show bus 255 at 13:18",
+    ]);
+    // the arrivals can be missing from a later answer: what was known stays
+    mockBoards({ "hauptbahnhof-liesing_bhf": [through("known")] });
+    fireEvent.click(screen.getByLabelText(/Refresh .*Hauptbahnhof/));
+    await waitFor(() => expect(screen.queryByTestId("departure-unknown")).not.toBeInTheDocument());
+    expect(known.getByText("Liesing 13:14")).toBeInTheDocument();
+  });
+
+  test("without the arrival in Liesing no bus is offered: better none than wrong ones", async () => {
+    localStorage.setItem("obb.tab", "to-home");
+    mockBoards({
+      "hauptbahnhof-liesing_bhf": [departure("unknown", 20, { pr: "REX 1", ti: "12:49", ati: "13:39", lastStop: "Wr.Neustadt Hbf" })],
+      "liesing-rodaun_bus": [bus("b3", "13:40")],
+    });
+    render(<App />);
+    await screen.findByTestId("departure-unknown");
+    const unknown = within(screen.getByTestId("departure-unknown"));
+    expect(unknown.queryByRole("button")).not.toBeInTheDocument();
+    expect(unknown.getByText("arrives 13:39")).toBeInTheDocument();
+  });
+
+  test("a tap on one shows the card of the buses", async () => {
+    const shown = [];
+    Element.prototype.scrollIntoView = function () {
+      shown.push(this.dataset.route);
+    };
+    open("hauptbahnhof-liesing_bhf");
+    const row = within(await screen.findByTestId("departure-t"));
+    fireEvent.click(row.getByLabelText("Show bus 255 at 13:18"));
+    expect(shown).toEqual(["liesing-rodaun_bus"]);
+    delete Element.prototype.scrollIntoView;
+  });
+
+  test("a route that ends elsewhere has none", async () => {
+    open("meidling-pdorf");
+    const row = within(await screen.findByTestId("departure-t"));
+    expect(row.queryByRole("button")).not.toBeInTheDocument();
+  });
+});
+
+describe("nothing old stays on the screen", () => {
+  const asks = (route) => requested().filter((u) => u.searchParams.get("route") === route).length;
+  const visibility = (value) => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  };
+
+  test("departures that have left go, and a card down to three is filled up early", async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date("2026-12-30T14:00:48Z"));
+    const tram = (id, inMinutes) => departure(id, inMinutes, { pr: "Tram 60" });
+    mockBoards({
+      "rodaun_tram-hietzing": [tram("now", 0), tram("too", 0), tram("a", 10), tram("b", 20), tram("c", 30)],
+      "rodaun_bus-liesing": [1, 2, 3, 4, 5, 6, 7, 8].map((n) => departure(`bus${n}`, n * 5)),
+    });
+    render(<App />);
+    await advance(1100);
+    expect(screen.getByTestId("departure-now")).toBeInTheDocument();
+    const [trams, buses] = [asks("rodaun_tram-hietzing"), asks("rodaun_bus-liesing")];
+    await advance(15000); // 14:01:04, the data is a quarter of a minute old
+    expect(screen.queryByTestId("departure-now")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("departure-too")).not.toBeInTheDocument();
+    expect(screen.getByTestId("departure-a")).toBeInTheDocument();
+    expect(asks("rodaun_tram-hietzing")).toBe(trams + 1);
+    expect(asks("rodaun_bus-liesing")).toBe(buses);
+  });
+
+  test("a card is not asked for again early when the server had no more", async () => {
+    jest.useFakeTimers();
+    mockBoards({ "rodaun_tram-hietzing": [departure("last", 30, { pr: "Tram 60" })] });
+    render(<App />);
+    await advance(1100);
+    const before = asks("rodaun_tram-hietzing");
+    await advance(15000);
+    expect(asks("rodaun_tram-hietzing")).toBe(before);
+  });
+
+  test("a board that failed is asked for again on the next tick", async () => {
+    jest.useFakeTimers();
+    mockBoards({ "rodaun_tram-hietzing": new Error("offline") });
+    render(<App />);
+    await advance(1100);
+    expect(screen.getByText(/Couldn't load/)).toBeInTheDocument();
+    const before = asks("rodaun_tram-hietzing");
+    await advance(15000);
+    expect(asks("rodaun_tram-hietzing")).toBe(before + 1);
+  });
+
+  test("unlocking the phone asks for everything on screen at once, past the request that died with the lock", async () => {
+    jest.useFakeTimers();
+    const calls = deferBoards();
+    render(<App />);
+    await advance(1100);
+    const before = calls.length;
+    expect(before).toBeGreaterThan(0);
+    visibility("hidden");
+    visibility("visible");
+    const again = calls.slice(before).map((call) => call.route);
+    expect(again.sort()).toEqual(calls.slice(0, before).map((call) => call.route).sort());
+    await advance(0);
+    expect(screen.queryByText(/Couldn't/)).not.toBeInTheDocument();
+    // the browser reports one unlock in several ways
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    visibility("hidden");
+    visibility("visible");
+    expect(calls).toHaveLength(before + again.length);
+  });
+
+  test("a first load, a shown page and a focused window ask nothing twice", async () => {
+    jest.useFakeTimers();
+    const calls = deferBoards();
+    render(<App />);
+    act(() => {
+      window.dispatchEvent(new Event("pageshow"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    await advance(1100);
+    const routes = calls.map((call) => call.route);
+    expect(new Set(routes).size).toBe(routes.length);
   });
 });

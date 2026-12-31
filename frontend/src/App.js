@@ -1,24 +1,39 @@
 import { ArrowPathIcon } from "@heroicons/react/20/solid";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Trip from "./Trip";
+import { useResume } from "./useResume";
 
 const API_URL =
   "https://hlokjrpqnkak7sdugd2qajqnvu0nbnas.lambda-url.eu-central-1.on.aws/";
 // const API_URL = "http://localhost:3000/";
 
 const TRAINS_ROUTE = "liesing_bhf-hauptbahnhof";
-// connections are picked from this many trains, whatever the trains card shows
-const TRAINS_COUNT = 15;
+const BUSES_ROUTE = "liesing-rodaun_bus";
+// Connections are picked from these boards, from this many departures whatever their own cards show:
+// each has to reach past the last arrival on the cards that use it.
+const CONNECTIONS = {
+  [TRAINS_ROUTE]: { count: 15, noun: "train" },
+  [BUSES_ROUTE]: { count: 30, noun: "bus" },
+};
 const EAGER_CARDS = 3;
 const PAGE_SIZE = 5;
 // a bus gone from Rodaun can still be caught further on, so ask for recent departures
 const PAST_MIN = 5;
 const STALE_AFTER_MS = 30000;
+const TICK_MS = 15000;
+// a card with this few rows left is filled up without waiting for its data to get old
+const LOW_ROWS = 3;
+// right after an unlock the network is often not up yet
+const RETRY_AFTER_RESUME_MS = 3000;
 const REQUEST_TIMEOUT_MS = 10000;
 // how long cards stay blank while we find out which tab is the right one
 const LOCATION_WAIT_MS = 1000;
-// after this long in the background we may be somewhere else
-const RELOCATE_AFTER_MS = 30 * 60000;
+// a position older than this may be somewhere else by now
+const RELOCATE_AFTER_MS = 10 * 60000;
+// a position the phone already has may be this old: longer is several stations by train
+const POSITION_MAX_AGE_MS = 2 * 60000;
+// the page follows the card of the nearest station no longer than this
+const FOLLOW_MS = 20000;
 const TAB_KEY = "obb.tab";
 
 const fromHomeRoutes = [
@@ -28,6 +43,7 @@ const fromHomeRoutes = [
     second: "kaiser-liesing",
     stops: ["Rodaun", "Franz-Josef"],
     kind: "bus",
+    onward: TRAINS_ROUTE,
   },
   { name: "🚉 Rodaun → Hietzing", value: "rodaun_tram-hietzing", kind: "tram" },
   {
@@ -52,46 +68,82 @@ const fromHomeRoutes = [
   },
 ];
 
+// where one gets on: on the way home the page opens at the nearest of them
+const LIESING = [48.1347, 16.2843];
+const WESTBAHNHOF = [48.1969, 16.3376];
+const SPITALSKIRCHE = [48.1218, 16.2679];
+const HAUPTBAHNHOF = [48.185, 16.378];
+const PRATERSTERN = [48.2191, 16.3922];
+const MEIDLING = [48.1745, 16.334];
+const HIETZING = [48.1876, 16.3046];
+const ATZGERSDORF = [48.147, 16.2885];
+
 const toHomeRoutes = [
-  { name: "🚍 Liesing → Rodaun", value: "liesing-rodaun_bus", kind: "bus" },
+  { name: "🚍 Liesing → Rodaun", value: BUSES_ROUTE, kind: "bus", at: LIESING },
   {
     name: "🚉 Westbahnhof → Rodaun",
     value: "westbahnhof-rodaun_tram",
     kind: "tram",
+    at: WESTBAHNHOF,
   },
   {
     name: "🚍 Spitalskirche → Liesing",
     value: "spitalskirche-liesing",
     kind: "bus",
+    at: SPITALSKIRCHE,
+    onward: BUSES_ROUTE,
   },
   {
     name: "🚆 Hauptbahnhof → Liesing Bhf",
     value: "hauptbahnhof-liesing_bhf",
     kind: "train",
+    at: HAUPTBAHNHOF,
+    onward: BUSES_ROUTE,
   },
   {
     name: "🚆 Prater Bhf → Liesing Bhf",
     value: "prater_bhf-liesing_bhf",
     kind: "train",
+    at: PRATERSTERN,
+    onward: BUSES_ROUTE,
   },
-  { name: "🚆 Meidling Bhf → Pdorf Bhf", value: "meidling-pdorf", kind: "train" },
+  {
+    name: "🚆 Meidling Bhf → Pdorf Bhf",
+    value: "meidling-pdorf",
+    kind: "train",
+    at: MEIDLING,
+  },
   {
     name: "🚆 Meidling Bhf → Atzgersdorf Bhf",
     value: "meidling-atzgesdorf",
     kind: "train",
+    at: MEIDLING,
   },
-  { name: "🚉 Hietzing → Rodaun", value: "hietzing-rodaun_tram", kind: "tram" },
+  {
+    name: "🚉 Hietzing → Rodaun",
+    value: "hietzing-rodaun_tram",
+    kind: "tram",
+    at: HIETZING,
+  },
   {
     name: "🚍 Liesing → Spitalskirche",
     value: "liesing-spitalskirche",
     kind: "bus",
+    at: LIESING,
   },
   {
     name: "🚍 Atzgersdorf → Rodaun",
     value: "atzgersdorf-rodaun_bus",
     kind: "bus",
+    at: ATZGERSDORF,
   },
-  { name: "🚍 Atzgersdorf → Liesing", value: "atzgersdorf-liesing", kind: "bus" },
+  {
+    name: "🚍 Atzgersdorf → Liesing",
+    value: "atzgersdorf-liesing",
+    kind: "bus",
+    at: ATZGERSDORF,
+    onward: BUSES_ROUTE,
+  },
 ];
 
 // the switch at the bottom: which kind of transport the tab shows
@@ -155,6 +207,11 @@ function arrivalTime(item) {
   return formatTime(planned + (parseInt(item.rt?.dlm, 10) || 0));
 }
 
+// When it gets to Liesing, where one changes. `ati` is the arrival at the last stop, so for a train that
+// goes on the server adds `there`; without it nothing is known, and no connection is offered.
+const arrivalInLiesing = (item) =>
+  item.there || (/Liesing/.test(item.lastStop) ? arrivalTime(item) : "");
+
 function stopName(item) {
   const stop = removeTextInBrackets(item.lastStop.replace("Wien ", ""));
   return stop.length > 20 ? stop.slice(0, 20) + "…" : stop;
@@ -180,18 +237,18 @@ function countdownLabel(item) {
   return left === 0 ? "Soon" : `${left} min`;
 }
 
-// Get trains departing within 0–15 min after the arrival (handles midnight rollover)
-function getMatchingTrains(arrival, trainData) {
+// Get departures within 0–15 min after the arrival (handles midnight rollover)
+function getConnections(arrival, departures) {
   const arrivalMinutes = parseTime(arrival);
   if (arrivalMinutes === null) return [];
-  return trainData.flatMap((train) => {
-    const departure = parseTime(train.rt?.dlt || train.ti);
-    // a board kept from earlier can hold trains that have left since
-    if (departure === null || isCanceled(train) || minutesLeft(train) < 0) {
+  return departures.flatMap((item) => {
+    const departure = parseTime(item.rt?.dlt || item.ti);
+    // a board kept from earlier can hold departures that have left since
+    if (departure === null || isCanceled(item) || minutesLeft(item) < 0) {
       return [];
     }
     const wait = (departure - arrivalMinutes + 24 * 60) % (24 * 60);
-    return wait <= 15 ? [{ train, wait }] : [];
+    return wait <= 15 ? [{ item, wait }] : [];
   });
 }
 
@@ -217,8 +274,8 @@ function extractTransportName(pr) {
 
 const boardKeys = (route) => [route.value, route.second].filter(Boolean);
 
-const usesTrains = (route) =>
-  route.value === TRAINS_ROUTE || route.value.endsWith("-liesing");
+// with the board its connections come from
+const allKeys = (route) => [...boardKeys(route), route.onward].filter(Boolean);
 
 const busyFrom = (inFlight) =>
   Object.fromEntries(Array.from(inFlight.keys(), (key) => [key, true]));
@@ -277,6 +334,27 @@ const TRIP_TAB = { name: "Trip", key: "trip" };
 
 // Distance threshold in kilometers
 const DISTANCE_THRESHOLD_KM = 1;
+// a station counts as near up to here; the circles overlap, and the nearest one wins
+const STATION_RADIUS_KM = 2;
+
+const kmFromHome = ({ lat, lon }) =>
+  calculateDistance(HOME_COORDINATES.lat, HOME_COORDINATES.lon, lat, lon);
+
+// The card of the station we are at. At home there is none, though two stations are within reach.
+function nearestRoute(routes, place) {
+  if (!place || kmFromHome(place) <= DISTANCE_THRESHOLD_KM) return null;
+  let nearest = null;
+  let shortest = STATION_RADIUS_KM;
+  routes.forEach((route) => {
+    if (!route.at) return;
+    const distance = calculateDistance(...route.at, place.lat, place.lon);
+    if (distance < shortest) {
+      nearest = route;
+      shortest = distance;
+    }
+  });
+  return nearest;
+}
 
 function Skeletons({ tall }) {
   return (
@@ -407,7 +485,11 @@ function SingleStop({ item }) {
         {(item.tr || arrival) && (
           <p className="mt-0.5 flex items-center gap-1.5 text-xs text-gray-400">
             <Platform item={item} />
-            {arrival && <span className="truncate">arrives {arrival}</span>}
+            {arrival && (
+              <span className="truncate">
+                {item.there ? `Liesing ${item.there}` : `arrives ${arrival}`}
+              </span>
+            )}
           </p>
         )}
       </div>
@@ -466,25 +548,25 @@ function TwoStops({ row, stops }) {
   );
 }
 
-function TrainChips({ item, trains, onSelect }) {
-  const matching = getMatchingTrains(arrivalTime(item), trains);
-  // the line stays even when empty, so rows do not jump as trains arrive
+function Connections({ arriving, departures, noun, onSelect }) {
+  const matching = getConnections(arrivalInLiesing(arriving), departures);
+  // the line stays even when empty, so rows do not jump as connections arrive
   return (
     <div
       data-testid="connections"
       className="mt-2 grid min-h-[44px] grid-cols-3 gap-1.5"
     >
-      {matching.map(({ train, wait }) => {
-        const name = extractTransportName(train.pr);
-        const time = train.rt?.dlt || train.ti;
+      {matching.map(({ item, wait }) => {
+        const name = extractTransportName(item.pr);
+        const time = item.rt?.dlt || item.ti;
         // the same limit as in the trip planner (backend/trip/changes.mjs)
         const tight = wait <= 1;
         return (
           <button
-            key={train.id}
+            key={item.id}
             type="button"
             onClick={onSelect}
-            aria-label={`Show train ${name} at ${time}${tight ? ", tight connection" : ""}`}
+            aria-label={`Show ${noun} ${name} at ${time}${tight ? ", tight connection" : ""}`}
             className={classNames(
               "flex min-h-[44px] min-w-0 flex-col justify-center rounded-lg px-1.5 text-white active:opacity-80 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70",
               colorMap[name] ?? colorMap["DEFAULT"],
@@ -497,11 +579,11 @@ function TrainChips({ item, trains, onSelect }) {
             </span>
             <span className="flex items-center justify-between gap-1 text-[11px] font-medium leading-4 tabular-nums">
               <span className="truncate">
-                {train.tr ? `Pl. ${train.tr}` : ""}
+                {item.tr ? `Pl. ${item.tr}` : ""}
               </span>
-              {train.rt?.dlm && (
+              {item.rt?.dlm && (
                 <span className="rounded-sm bg-white/90 px-1 text-[10px] font-extrabold text-red-600">
-                  +{train.rt.dlm}
+                  +{item.rt.dlm}
                 </span>
               )}
               <span className="whitespace-nowrap opacity-90">
@@ -531,11 +613,21 @@ export default function ScheduleList() {
   const routeSectionRefs = useRef({});
   const sequence = useRef(0);
   const latest = useRef(new Map());
+  // for the timers, which must not start anew with every board
+  const boardsNow = useRef(boards);
+  boardsNow.current = boards;
   const inFlight = useRef(new Map());
   const wanted = useRef(new Map());
   const requestedAt = useRef(new Map());
   const touched = useRef(false);
-  const hiddenAt = useRef(null);
+  // where we are; the page moves to the nearest station's card while `aimedAt` is set
+  const [place, setPlace] = useState(null);
+  const [aims, setAims] = useState(0);
+  const aimedAt = useRef(0);
+  // another list has come up by itself: it is read from its beginning
+  const toTop = useRef(false);
+  const placeRequest = useRef(0);
+  const placeAskedAt = useRef(0);
 
   // the cards of the tab that the switch at the bottom lets through
   const currentRoutes = useMemo(() => {
@@ -547,16 +639,17 @@ export default function ScheduleList() {
   const request = useCallback((key, count, past) => {
     const size = Math.max(count, wanted.current.get(key) || 0);
     wanted.current.set(key, size);
-    const running = inFlight.current.get(key);
-    if (running && running.size >= size) return running.result;
+    const earlier = inFlight.current.get(key);
+    if (earlier && earlier.size >= size) return earlier.result;
 
     sequence.current += 1;
     const seq = sequence.current;
     latest.current.set(key, seq);
     requestedAt.current.set(key, Date.now());
     const controller = new AbortController();
+    const running = { seq, size, controller, dropped: false };
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    const result = fetch(`${API_URL}?route=${key}&count=${size}&past=${past}`, {
+    running.result = fetch(`${API_URL}?route=${key}&count=${size}&past=${past}`, {
       signal: controller.signal,
     })
       .then((r) => r.json())
@@ -564,15 +657,25 @@ export default function ScheduleList() {
         if (!Array.isArray(items)) throw new Error("Unexpected response");
         return { key, seq, items };
       })
-      .catch(() => ({ key, seq, items: null }))
+      .catch(() => ({ key, seq, items: null, dropped: running.dropped }))
       .finally(() => {
         clearTimeout(timeout);
         if (inFlight.current.get(key)?.seq === seq) {
           inFlight.current.delete(key);
         }
       });
-    inFlight.current.set(key, { seq, size, result });
-    return result;
+    inFlight.current.set(key, running);
+    return running.result;
+  }, []);
+
+  // A request that was running when the phone was locked is dead, but looks alive until its timeout.
+  const dropRunning = useCallback(() => {
+    inFlight.current.forEach((running, key) => {
+      running.dropped = true;
+      running.controller.abort();
+      requestedAt.current.delete(key);
+    });
+    inFlight.current.clear();
   }, []);
 
   // boards passed together land together; an older answer never replaces a newer one
@@ -580,12 +683,25 @@ export default function ScheduleList() {
     const now = Date.now();
     setBoards((prev) => {
       const next = { ...prev };
-      results.forEach(({ key, seq, items }) => {
+      results.forEach(({ key, seq, items, dropped }) => {
         if (items) {
           if (seq >= (next[key]?.seq ?? 0)) {
-            next[key] = { items, seq, fetchedAt: now, error: false };
+            // an answer can come without the arrivals in Liesing: what was known of a train stays
+            const known = new Map(
+              (next[key]?.items || []).map((item) => [item.id, item.there]),
+            );
+            next[key] = {
+              items: items.map((item) =>
+                !item.there && known.get(item.id)
+                  ? { ...item, there: known.get(item.id) }
+                  : item,
+              ),
+              seq,
+              fetchedAt: now,
+              error: false,
+            };
           }
-        } else if (seq === latest.current.get(key)) {
+        } else if (!dropped && seq === latest.current.get(key)) {
           next[key] = { ...next[key], error: true };
         }
       });
@@ -603,73 +719,149 @@ export default function ScheduleList() {
           request(route.value, shown + 3, PAST_MIN),
           request(route.second, shown + 3, PAST_MIN),
         );
-      } else if (route.value !== TRAINS_ROUTE) {
+      } else if (!CONNECTIONS[route.value]) {
         own.push(request(route.value, shown, 0));
       }
-      if (usesTrains(route)) {
-        request(TRAINS_ROUTE, TRAINS_COUNT, 0).then((result) =>
-          apply([result]),
+      allKeys(route)
+        .filter((key) => CONNECTIONS[key])
+        .forEach((key) =>
+          request(key, CONNECTIONS[key].count, 0).then((result) =>
+            apply([result]),
+          ),
         );
-      }
       if (own.length > 0) Promise.all(own).then(apply);
       setBusy(busyFrom(inFlight.current));
     },
     [request, apply],
   );
 
-  // (re)loads the cards on screen that have nothing or nothing recent
-  const loadShown = useCallback(() => {
-    currentRoutes.forEach((route, index) => {
-      const onScreen =
-        index < EAGER_CARDS ||
-        revealed[route.value] ||
-        !window.IntersectionObserver;
-      if (!onScreen) return;
-      const keys = usesTrains(route)
-        ? [...boardKeys(route), TRAINS_ROUTE]
-        : boardKeys(route);
-      const stale = keys.some(
-        (key) =>
-          !requestedAt.current.has(key) ||
-          Date.now() - requestedAt.current.get(key) > STALE_AFTER_MS,
-      );
-      if (stale) loadRoute(route, routeCounts[route.value] || PAGE_SIZE);
-    });
-  }, [currentRoutes, revealed, routeCounts, loadRoute]);
+  // few rows left, though the server had more to give
+  const runsLow = useCallback((route) => {
+    const board = boardsNow.current[route.value];
+    if (!board?.items || board.items.length < wanted.current.get(route.value)) {
+      return false;
+    }
+    const second = boardsNow.current[route.second]?.items;
+    return mergeBoards(board.items, second).length <= LOW_ROWS;
+  }, []);
 
-  const locate = useCallback(() => {
-    if (!navigator.geolocation) {
-      setLocated(true);
+  // (Re)loads the cards on screen that have nothing or nothing recent; `everything` whatever its age,
+  // `topUp` also what has failed or runs low.
+  const loadShown = useCallback(
+    ({ everything = false, topUp = false } = {}) => {
+      currentRoutes.forEach((route, index) => {
+        const onScreen =
+          index < EAGER_CARDS ||
+          revealed[route.value] ||
+          !window.IntersectionObserver;
+        if (!onScreen) return;
+        const keys = allKeys(route);
+        const stale = keys.some(
+          (key) =>
+            !requestedAt.current.has(key) ||
+            Date.now() - requestedAt.current.get(key) > STALE_AFTER_MS,
+        );
+        const lacking =
+          topUp &&
+          (keys.some((key) => boardsNow.current[key]?.error) || runsLow(route));
+        if (everything || stale || lacking) {
+          loadRoute(route, routeCounts[route.value] || PAGE_SIZE);
+        }
+      });
+    },
+    [currentRoutes, revealed, routeCounts, loadRoute, runsLow],
+  );
+
+  // from now on the page may move to the nearest station's card
+  const aim = useCallback(() => {
+    aimedAt.current = Date.now();
+    setAims((count) => count + 1);
+  }, []);
+
+  const locate = useCallback(
+    ({ mayChangeTab, maximumAge = POSITION_MAX_AGE_MS }) => {
+      if (!navigator.geolocation) {
+        setLocated(true);
+        return;
+      }
+      touched.current = false;
+      placeAskedAt.current = Date.now();
+      placeRequest.current += 1;
+      const turn = placeRequest.current;
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          setLocated(true);
+          // a later question knows better, also about what may change
+          if (turn !== placeRequest.current) return;
+          const here = {
+            lat: position.coords.latitude,
+            lon: position.coords.longitude,
+          };
+          setPlace(here);
+          // never move a page somebody is already using
+          if (touched.current) return;
+          if (mayChangeTab) {
+            const near =
+              kmFromHome(here) > DISTANCE_THRESHOLD_KM ? "to-home" : "from-home";
+            setActiveTab((current) => {
+              if (current === TRIP_TAB.key) return current;
+              toTop.current = current !== near;
+              return near;
+            });
+          }
+          aim();
+        },
+        (error) => {
+          // keep the tab we are on
+          console.log("Geolocation permission denied or error:", error.message);
+          setLocated(true);
+        },
+        {
+          enableHighAccuracy: false,
+          timeout: 10000,
+          maximumAge,
+        },
+      );
+    },
+    [aim],
+  );
+
+  // Brings the nearest station's card up, and keeps it there while the cards above it get their height.
+  const target = useMemo(
+    () => (activeTab === "to-home" ? nearestRoute(currentRoutes, place) : null),
+    [activeTab, currentRoutes, place],
+  );
+  useLayoutEffect(() => {
+    if (toTop.current) window.scrollTo(0, 0);
+    toTop.current = false;
+  }, [activeTab]);
+  useLayoutEffect(() => {
+    if (!aimedAt.current) return;
+    const index = currentRoutes.indexOf(target);
+    if (index <= 0) {
+      // after the ride the page is still at the station where it began
+      if (index === 0) window.scrollTo(0, 0);
+      aimedAt.current = 0;
       return;
     }
-    touched.current = false;
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        setLocated(true);
-        // never move a page somebody is already using
-        if (touched.current) return;
-        const { latitude, longitude } = position.coords;
-        const distanceFromHome = calculateDistance(
-          HOME_COORDINATES.lat,
-          HOME_COORDINATES.lon,
-          latitude,
-          longitude,
-        );
-        const near = distanceFromHome > DISTANCE_THRESHOLD_KM ? "to-home" : "from-home";
-        setActiveTab((current) => (current === TRIP_TAB.key ? current : near));
-      },
-      (error) => {
-        // keep the tab we are on
-        console.log("Geolocation permission denied or error:", error.message);
-        setLocated(true);
-      },
-      {
-        enableHighAccuracy: false,
-        timeout: 10000,
-        maximumAge: 600000, // 10 minutes cache
-      },
+    const down = currentRoutes.slice(0, index + 1);
+    setRevealed((prev) =>
+      down.every((route) => prev[route.value])
+        ? prev
+        : { ...prev, ...Object.fromEntries(down.map((route) => [route.value, true])) },
     );
-  }, []);
+    routeSectionRefs.current[target.value]?.scrollIntoView?.({ block: "start" });
+    const settled = down.flatMap(allKeys).every((key) => {
+      const board = boards[key];
+      return (
+        board &&
+        !board.error &&
+        !busy[key] &&
+        Date.now() - board.fetchedAt < STALE_AFTER_MS
+      );
+    });
+    if (settled || Date.now() - aimedAt.current > FOLLOW_MS) aimedAt.current = 0;
+  }, [aims, target, currentRoutes, boards, busy]);
 
   const handleLoadMore = (route, shown) => {
     setRouteCounts((prev) => ({ ...prev, [route.value]: shown + PAGE_SIZE }));
@@ -685,6 +877,11 @@ export default function ScheduleList() {
     setLocated(true);
     setActiveTab(key);
     if (key === TRIP_TAB.key) setTripOpened(true);
+    if (key === "to-home") {
+      // where we were last, and then where we are now
+      aim();
+      locate({ mayChangeTab: false, maximumAge: 0 });
+    }
   };
 
   const scrollToRoute = (routeValue) => {
@@ -694,28 +891,32 @@ export default function ScheduleList() {
     }
   };
 
-  const showTrains = () => {
-    const onScreen =
-      activeTab === "from-home" && (kind === "all" || kind === "train");
-    if (onScreen) {
-      scrollToRoute(TRAINS_ROUTE);
+  // the card of a board that connections come from
+  const showBoard = (key) => {
+    const home = mainTabs.find((tab) =>
+      tab.routes.some((route) => route.value === key),
+    );
+    const { kind: own } = home.routes.find((route) => route.value === key);
+    if (activeTab === home.key && (kind === "all" || kind === own)) {
+      scrollToRoute(key);
       return;
     }
-    // the trains card is on the other tab or switched off: bring it up first
-    if (activeTab !== "from-home") chooseTab("from-home");
-    if (kind !== "all" && kind !== "train") setKind("all");
-    setTimeout(() => scrollToRoute(TRAINS_ROUTE), 100);
+    // it is on the other tab or switched off: bring it up first
+    if (activeTab !== home.key) chooseTab(home.key);
+    if (kind !== "all" && kind !== own) setKind("all");
+    setTimeout(() => scrollToRoute(key), 100);
   };
 
   useEffect(() => {
     const waited = setTimeout(() => setLocated(true), LOCATION_WAIT_MS);
-    locate();
+    locate({ mayChangeTab: true });
     return () => clearTimeout(waited);
   }, [locate]);
 
   useEffect(() => {
     const touch = () => {
       touched.current = true;
+      aimedAt.current = 0;
     };
     const events = ["pointerdown", "touchstart", "wheel", "keydown"];
     events.forEach((name) =>
@@ -762,30 +963,29 @@ export default function ScheduleList() {
     return () => observer.disconnect();
   }, [currentRoutes, eagerLoaded]);
 
+  const live = useRef();
+  live.current = loadShown;
+
   // keep the countdowns moving, and the timetable fresh while somebody is looking
   useEffect(() => {
     const timer = setInterval(() => {
       setTick((tick) => tick + 1);
-      if (document.visibilityState === "visible") loadShown();
-    }, 15000);
+      if (document.visibilityState === "visible") live.current({ topUp: true });
+    }, TICK_MS);
     return () => clearInterval(timer);
-  }, [loadShown]);
+  }, []);
 
-  // coming back to the page (phone unlocked, tab restored) refreshes it
-  useEffect(() => {
-    const onVisibility = () => {
-      if (document.visibilityState !== "visible") {
-        hiddenAt.current = Date.now();
-        return;
-      }
-      const away = hiddenAt.current ? Date.now() - hiddenAt.current : 0;
-      hiddenAt.current = null;
-      if (away > RELOCATE_AFTER_MS) locate();
-      loadShown();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, [locate, loadShown]);
+  // the phone was unlocked, or the app is in front again
+  useResume(() => {
+    // what has left meanwhile goes at once
+    setTick((tick) => tick + 1);
+    dropRunning();
+    loadShown({ everything: true });
+    setTimeout(() => live.current({ topUp: true }), RETRY_AFTER_RESUME_MS);
+    if (Date.now() - placeAskedAt.current > RELOCATE_AFTER_MS) {
+      locate({ mayChangeTab: true });
+    }
+  });
 
   const onTrip = activeTab === TRIP_TAB.key;
 
@@ -843,14 +1043,13 @@ export default function ScheduleList() {
         const shown = routeCounts[route.value] || PAGE_SIZE;
         const items = boards[route.value]?.items || [];
         const rows = mergeBoards(items, boards[route.second]?.items);
-        const trains = boards[TRAINS_ROUTE]?.items || [];
         const refreshing = keys.some((key) => busy[key]);
         const loading =
           !located ||
           keys.some((key) => !boards[key]) ||
           (rows.length === 0 && refreshing);
         const hasMore =
-          route.value === TRAINS_ROUTE
+          CONNECTIONS[route.value]
             ? rows.length > shown
             : items.length >= shown;
 
@@ -861,8 +1060,11 @@ export default function ScheduleList() {
               ? ` ${route.stops[keys.indexOf(failed[0])]}`
               : "";
           failure = failureText(boards[failed[0]], stop);
-        } else if (usesTrains(route) && boards[TRAINS_ROUTE]?.error) {
-          failure = failureText(boards[TRAINS_ROUTE], " trains");
+        } else if (route.onward && boards[route.onward]?.error) {
+          failure = failureText(
+            boards[route.onward],
+            route.onward === TRAINS_ROUTE ? " trains" : " buses",
+          );
         }
 
         return (
@@ -876,7 +1078,9 @@ export default function ScheduleList() {
                 delete routeSectionRefs.current[route.value];
               }
             }}
-            className="mb-4 scroll-mt-2"
+            className="mb-4"
+            // the page runs under the status bar of the phone
+            style={{ scrollMarginTop: "calc(0.5rem + env(safe-area-inset-top))" }}
           >
             {/* Route Header */}
             <div className="flex items-center justify-between gap-2 pl-1">
@@ -931,15 +1135,14 @@ export default function ScheduleList() {
                           ) : (
                             <SingleStop item={item} />
                           )}
-                          {route.value.endsWith("-liesing") &&
-                            item.ati &&
-                            !isCanceled(item) && (
-                              <TrainChips
-                                item={item}
-                                trains={trains}
-                                onSelect={showTrains}
-                              />
-                            )}
+                          {route.onward && item.ati && !isCanceled(item) && (
+                            <Connections
+                              arriving={item}
+                              departures={boards[route.onward]?.items || []}
+                              noun={CONNECTIONS[route.onward].noun}
+                              onSelect={() => showBoard(route.onward)}
+                            />
+                          )}
                         </li>
                       );
                     })}

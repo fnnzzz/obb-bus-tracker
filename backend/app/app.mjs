@@ -69,6 +69,44 @@ export const toDepartures = (journeys, now, { count = 5, past = 0 } = {}) => {
   ];
 };
 
+// A board gives the arrival at the last stop, and trains to Liesing go on beyond it.
+const GOES_ON = new Set([
+  "hauptbahnhof-liesing_bhf",
+  "prater_bhf-liesing_bhf",
+  "atzgersdorf-liesing",
+]);
+const ARRIVALS_TIMEOUT_MS = 6000; // the boards take up to 5 s at times, and the app waits 10
+
+// `there`: when a journey gets to the route's own destination, taken from what arrives there.
+export const withArrivals = (journeys, arrivals) => {
+  const times = new Map(
+    arrivals
+      .filter((j) => ![j.status, j.rt?.status].includes("Ausfall"))
+      .map((j) => [j.id, j.rt?.dlt || j.ti]),
+  );
+  return journeys.map((j) =>
+    times.has(j.id) ? { ...j, there: times.get(j.id) } : j,
+  );
+};
+
+// Never worth failing or holding up the departures for. Not through the library: when the network fails
+// it throws outside of its promise, which ends the whole function, and it cannot be cancelled.
+const arrivalsAt = async (options) => {
+  try {
+    const response = await fetch(
+      `https://fahrplan.oebb.at/bin/stboard.exe/dn?${new URLSearchParams({ ...options, boardType: "arr" })}`,
+      { signal: AbortSignal.timeout(ARRIVALS_TIMEOUT_MS) },
+    );
+    // the answer is a script: journeysObj = {...}
+    const [, data] = (await response.text())
+      .replace(/[\r\n]/g, "")
+      .split(/ = (.+)/);
+    return JSON.parse(data).journey ?? [];
+  } catch {
+    return [];
+  }
+};
+
 const getProcessedResponse = async (from, to, count, past) => {
   const fromId = stationsHashMap[from];
   const toId = stationsHashMap[to];
@@ -85,9 +123,14 @@ const getProcessedResponse = async (from, to, count, past) => {
   options.dateEnd = date;
   options.maxJourneys = MAX_JOURNEYS;
 
-  const board = await oebb.getStationBoardData(options);
+  const [board, arrivals] = await Promise.all([
+    oebb.getStationBoardData(options),
+    GOES_ON.has(`${from}-${to}`)
+      ? arrivalsAt({ ...options, evaId: toId, dirInput: fromId })
+      : [],
+  ]);
   // no `journey` at all means nothing leaves from here
-  return toDepartures(board.journey ?? [], now, { count, past });
+  return withArrivals(toDepartures(board.journey ?? [], now, { count, past }), arrivals);
 };
 
 export const defaultHandler = async (event, context) => {

@@ -14,6 +14,7 @@ import {
 } from "@heroicons/react/20/solid";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { suggestStops } from "./stops";
+import { useResume } from "./useResume";
 import TimeSheet, { whenLabel } from "./TimeSheet";
 
 const PASS_KEY = "obb.trip.pass";
@@ -44,11 +45,18 @@ const ERRORS = {
 };
 const UBAHN = { U1: "bg-red-600", U2: "bg-purple-600", U3: "bg-orange-600", U4: "bg-green-600", U6: "bg-yellow-800" };
 // a line the app has no colour for still shows what kind of vehicle it is
+const VEHICLE = { tram: "Tram", bus: "Bus", sbahn: "Train", ubahn: "Train", train: "Train" };
 const KIND = { tram: "bg-red-600", bus: "bg-blue-800", sbahn: "bg-blue-600", train: "bg-slate-700" };
 // how often "leave in N min" is brought up to date
 const TICK_MS = 20000;
 // further away than this, the clock time says more than a countdown
 const COUNTDOWN_MAX_MIN = 90;
+// once some have left and this few are to choose from, the question is asked again
+const FEW_JOURNEYS = 3;
+// an answer younger than this is not asked for again by itself
+const ANSWER_AGE_MS = 30000;
+// the page runs under the status bar of the phone
+const BELOW_STATUS_BAR = { scrollMarginTop: "calc(0.75rem + env(safe-area-inset-top))" };
 
 const clock = new Intl.DateTimeFormat("de-AT", { timeZone: "Europe/Vienna", hour: "2-digit", minute: "2-digit" });
 // a leg without a time shows none, rather than breaking the card
@@ -60,6 +68,10 @@ const duration = (minutes) =>
 const changesText = (changes) => (changes ? `${changes} ${changes === 1 ? "change" : "changes"}` : "direct");
 // whole wall-clock minutes until then, negative once it has passed
 const minutesUntil = (iso, now) => Math.floor(Date.parse(iso) / 60000) - Math.floor(now / 60000);
+const firstRide = (journey) => journey.legs.find((leg) => leg.kind !== "walk");
+// not when one leaves the door, but when the first bus or train does: until then it can be caught
+const goesAt = (journey) => firstRide(journey)?.departAt ?? journey.departAt;
+const hasLeft = (journey, now) => minutesUntil(goesAt(journey), now) < 0;
 
 function stored(key) {
   try {
@@ -241,7 +253,7 @@ function useNow(watched) {
     const timer = setInterval(() => setNow(Date.now()), TICK_MS);
     return () => clearInterval(timer);
   }, [watched]);
-  return now;
+  return [now, setNow];
 }
 
 function LineBadge({ leg, colors }) {
@@ -263,7 +275,16 @@ function Countdown({ journey, now }) {
   }
   const left = minutesUntil(journey.departAt, now);
   if (Math.abs(left) > COUNTDOWN_MAX_MIN) return null;
-  if (left < 0) return <span className="text-xs font-semibold text-gray-500">{`Left ${-left} min ago`}</span>;
+  if (left < 0) {
+    const goes = minutesUntil(goesAt(journey), now);
+    if (goes < 0) return <span className="text-xs font-semibold text-gray-500">{`Left ${-goes} min ago`}</span>;
+    const vehicle = VEHICLE[firstRide(journey)?.kind] ?? "It";
+    return (
+      <span className="whitespace-nowrap rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-800">
+        {goes === 0 ? `${vehicle} leaves now` : `${vehicle} leaves in ${goes} min`}
+      </span>
+    );
+  }
   return (
     <span
       className={`whitespace-nowrap rounded px-1.5 py-0.5 text-xs font-bold ${
@@ -275,19 +296,18 @@ function Countdown({ journey, now }) {
   );
 }
 
-function Journey({ journey, colors, now }) {
-  const [open, setOpen] = useState(false);
+function Journey({ journey, colors, now, open, onToggle }) {
   const rides = journey.legs.filter((leg) => leg.kind !== "walk");
   const late = Math.max(0, ...rides.map((leg) => leg.delayMin || 0));
   const wait = waiting(journey.legs);
   const risky = rides.find((leg) => leg.risky);
-  const faded = journey.cancelled || minutesUntil(journey.departAt, now) < 0;
+  const faded = journey.cancelled || hasLeft(journey, now);
   return (
     <div className={`rounded-lg bg-white text-gray-900 shadow ${faded ? "opacity-70" : ""}`}>
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
+        onClick={onToggle}
         className="block w-full rounded-lg px-4 py-3 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
       >
         <span className="flex items-baseline justify-between gap-2">
@@ -444,7 +464,7 @@ function Glance({ blocks, onPick }) {
             ) : (
               <>
                 <span className="text-lg font-semibold leading-tight text-gray-500">—</span>
-                <span className="text-xs text-gray-400">{block.failed ? "not loaded" : "nothing"}</span>
+                <span className="text-xs text-gray-400">{block.failed ? "not loaded" : block.allLeft ? "all left" : "nothing"}</span>
               </>
             )}
           </button>
@@ -454,7 +474,10 @@ function Glance({ blocks, onPick }) {
   );
 }
 
-function Blocks({ blocks, colors, now }) {
+// a card is known by its block as well: the same journey can be in two of them
+const cardKey = (block, journey) => `${block.label}|${journeyKey(journey)}`;
+
+function Blocks({ blocks, colors, now, openCards, onToggle }) {
   const sections = useRef([]);
   const signature = (journeys) => journeys.map(journeyKey).join();
   return (
@@ -475,7 +498,8 @@ function Blocks({ blocks, colors, now }) {
             ref={(element) => {
               sections.current[index] = element;
             }}
-            className="mb-5 scroll-mt-3"
+            className="mb-5"
+            style={BELOW_STATUS_BAR}
           >
             <h4 className="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-200">
               <span className="min-w-0 break-words">{block.label}</span>
@@ -483,12 +507,19 @@ function Blocks({ blocks, colors, now }) {
             </h4>
             {block.failed && <p className="text-sm text-red-300">Couldn't load this one</p>}
             {!block.failed && block.journeys.length === 0 && (
-              <p className="text-sm text-gray-400">No connection found</p>
+              <p className="text-sm text-gray-400">{block.allLeft ? "All of these have left" : "No connection found"}</p>
             )}
             {repeated && <p className="mb-1.5 text-xs text-gray-400">Same as above</p>}
             <div className="grid grid-cols-1 gap-2">
               {(repeated ? [best(block)] : block.journeys).map((journey) => (
-                <Journey key={journeyKey(journey)} journey={journey} colors={colors} now={now} />
+                <Journey
+                  key={journeyKey(journey)}
+                  journey={journey}
+                  colors={colors}
+                  now={now}
+                  open={openCards.has(cardKey(block, journey))}
+                  onToggle={() => onToggle(cardKey(block, journey))}
+                />
               ))}
             </div>
           </section>
@@ -580,7 +611,13 @@ export default function Trip({ url, home, colors, active = true }) {
   const searching = useRef(null);
   // the last tap on From: an older search for the position no longer matters
   const origin = useRef(0);
-  const now = useNow(active ? result : null);
+  const [now, setNow] = useNow(active ? result : null);
+  // the cards somebody reads, maybe on the way: they stay whatever happens
+  const [openCards, setOpenCards] = useState(() => new Set());
+  const answeredAt = useRef(0);
+  const refreshing = useRef(false);
+  // the answer is older than the phone's last lock
+  const outdated = useRef(false);
 
   // the answer to a new question is brought into view; a refreshed one stays where it is being read
   useEffect(() => {
@@ -637,6 +674,24 @@ export default function Trip({ url, home, colors, active = true }) {
     return send({ ...what, ...(chosen && { when: chosen }) }, fromHere, { remember: true });
   };
 
+  const post = (body, signal) =>
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-passphrase": pass },
+      body: JSON.stringify(body),
+      signal,
+    });
+
+  const keepAnswer = (next) => {
+    answeredAt.current = Date.now();
+    outdated.current = false;
+    setResult(next);
+    const there = new Set(next.blocks.flatMap((block) => block.journeys.map((journey) => cardKey(block, journey))));
+    setOpenCards((cards) => new Set([...cards].filter((key) => there.has(key))));
+    // another time was said, or this one has passed: the row must not promise it
+    setChosen((current) => (current && !sameTime(current, next.when) ? null : current));
+  };
+
   const send = async (what, here = fromHere, extra = {}) => {
     // asking another way: whatever is being recorded is no longer the question
     if (what.audio === undefined) discard();
@@ -651,12 +706,10 @@ export default function Trip({ url, home, colors, active = true }) {
     try {
       const found = here ? await locate() : null;
       timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-passphrase": pass },
-        body: JSON.stringify({ ...what, from: found ?? { lat: home.lat, lon: home.lon }, places: [home], ...extra }),
-        signal: controller.signal,
-      });
+      const response = await post(
+        { ...what, from: found ?? { lat: home.lat, lon: home.lon }, places: [home], ...extra },
+        controller.signal,
+      );
       status = response.status;
       const data = await response.json();
       if (turn !== latest.current) return;
@@ -673,13 +726,11 @@ export default function Trip({ url, home, colors, active = true }) {
         return;
       }
       // kept with the answer: it must not change when the switch above does
-      setResult({ ...data, fromHere: Boolean(found) });
+      keepAnswer({ ...data, fromHere: Boolean(found) });
       if (here && !found) {
         setFromHere(false);
         setLost(true);
       }
-      // another time was said, or this one has passed: the row must not promise it
-      setChosen((current) => (current && !sameTime(current, data.when) ? null : current));
       answered.current += 1;
       keepPlaces(data.places);
       const candidates = [data.destination, ...data.others];
@@ -714,6 +765,75 @@ export default function Trip({ url, home, colors, active = true }) {
     if (!active) discard();
   }, [active, discard]);
   const canRecord = Boolean(window.MediaRecorder && navigator.mediaDevices?.getUserMedia);
+
+  // what has left is not shown any more, except on an open card
+  const blocks = (result?.blocks ?? []).map((block) => {
+    const journeys = block.journeys.filter((journey) => !hasLeft(journey, now) || openCards.has(cardKey(block, journey)));
+    return { ...block, journeys, allLeft: block.journeys.length > 0 && journeys.length === 0 };
+  });
+  const shown = blocks.flatMap((block) => block.journeys);
+  const gone = (result?.blocks ?? []).flatMap((block) => block.journeys).length - shown.length;
+
+  // Nobody is in the middle of anything, so the answer may be replaced. A trip from here would need a new
+  // position, and with it maybe the permission question.
+  const calm = useRef();
+  calm.current = () =>
+    active &&
+    result &&
+    !result.fromHere &&
+    // a chosen time that could not be asked for yet would be lost
+    (!chosen || sameTime(chosen, result.when)) &&
+    !sending &&
+    !typing &&
+    !choosing &&
+    mic.state === "idle" &&
+    openCards.size === 0 &&
+    // somebody may be walking to the stop
+    !shown.some((journey) => minutesUntil(journey.departAt, Date.now()) <= 0 && !hasLeft(journey, Date.now()));
+
+  // The same question once more, without a sign of it: no grey answer, no error, nothing interrupted.
+  const refreshQuietly = async () => {
+    if (refreshing.current || !calm.current()) return;
+    refreshing.current = true;
+    const turn = latest.current;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const response = await post(
+        { to: result.destination, when: result.when ?? undefined, from: { lat: home.lat, lon: home.lon }, places: [home] },
+        controller.signal,
+      );
+      if (!response.ok) return;
+      const data = await response.json();
+      if (turn !== latest.current || !calm.current()) return;
+      // a question that failed has left this set
+      reveal.current = false;
+      const before = (label) => result.blocks.find((block) => block.label === label);
+      keepAnswer({
+        ...data,
+        fromHere: false,
+        blocks: data.blocks.map((block) => (block.failed ? before(block.label) ?? block : block)),
+      });
+    } catch {
+      // the next tick tries again
+    } finally {
+      clearTimeout(timeout);
+      refreshing.current = false;
+    }
+  };
+  const keepFresh = useRef();
+  keepFresh.current = () => {
+    const few = gone > 0 && shown.length <= FEW_JOURNEYS;
+    if (outdated.current || (few && Date.now() - answeredAt.current > ANSWER_AGE_MS)) refreshQuietly();
+  };
+  // with every tick of the countdowns
+  useEffect(() => keepFresh.current(), [now]);
+
+  useResume(() => {
+    if (result && Date.now() - answeredAt.current > ANSWER_AGE_MS) outdated.current = true;
+    setNow(Date.now());
+    keepFresh.current();
+  });
 
   if (!pass) {
     return (
@@ -983,7 +1103,12 @@ export default function Trip({ url, home, colors, active = true }) {
       )}
 
       {result && (
-        <div ref={answer} aria-busy={sending} className={`scroll-mt-3 transition-opacity ${sending ? "opacity-50" : ""}`}>
+        <div
+          ref={answer}
+          aria-busy={sending}
+          className={`transition-opacity ${sending ? "opacity-50" : ""}`}
+          style={BELOW_STATUS_BAR}
+        >
           <div className="mb-3">
             <div className="flex items-start gap-2">
               <div className="min-w-0 flex-1">
@@ -1031,7 +1156,19 @@ export default function Trip({ url, home, colors, active = true }) {
           </div>
           {!result.timeUnderstood && <Notice>Time not understood, showing from now.</Notice>}
           {result.notice === "time_passed" && <Notice>That time has passed, showing from now.</Notice>}
-          <Blocks blocks={result.blocks} colors={colors} now={now} />
+          <Blocks
+            blocks={blocks}
+            colors={colors}
+            now={now}
+            openCards={openCards}
+            onToggle={(key) =>
+              setOpenCards((cards) => {
+                const next = new Set(cards);
+                if (!next.delete(key)) next.add(key);
+                return next;
+              })
+            }
+          />
           <p className="text-center text-xs text-gray-500">Routes: Wiener Linien, ÖBB · Places: © OpenStreetMap · Stops: Stadt Wien, data.wien.gv.at</p>
         </div>
       )}

@@ -19,6 +19,8 @@ const METRES_PER_MIN = 65;
 const DETOUR = 1.2; // streets are longer than the straight line; both as the engine reckons at these stops
 
 const REGIONAL = /^Bus (\d{3})$/;
+// `ati` is the arrival at the last stop, so only a bus that ends in Liesing tells when it gets there
+const isUsable = (run) => REGIONAL.test(run.pr) && run.ati && /Liesing/.test(run.lastStop) && !isCancelled(run);
 const isCancelled = (run) => [run.status, run.rt?.status].includes('Ausfall');
 
 const metres = (a, b) => Math.hypot(a.lat - b.lat, (a.lon - b.lon) * Math.cos((a.lat * Math.PI) / 180)) * 111195;
@@ -47,7 +49,7 @@ export async function loadBuses(fetch, stop, since) {
   const query = new URLSearchParams({
     L: 'vs_scotty.vs_liveticker',
     evaId: stop.board,
-    dirInput: LIESING_OEBB, // also makes `ati` the arrival there
+    dirInput: LIESING_OEBB,
     boardType: 'dep',
     time,
     dateBegin: day,
@@ -63,7 +65,7 @@ export async function loadBuses(fetch, stop, since) {
   if (!response.ok) throw new Error('board');
   // the answer is a script: journeysObj = {...}
   const [, data] = (await response.text()).replace(/[\r\n]/g, '').split(/ = (.+)/);
-  return (JSON.parse(data).journey ?? []).filter((run) => REGIONAL.test(run.pr) && run.ati && !isCancelled(run)).map(readRun);
+  return (JSON.parse(data).journey ?? []).filter(isUsable).map(readRun);
 }
 
 const iso = (ms) => new Date(ms).toISOString();
