@@ -270,7 +270,9 @@ const HOME_COORDINATES = {
 };
 
 // the trip planner offers it as a ready destination
-const HOME_PLACE = { name: "Home", ...HOME_COORDINATES };
+// Trips start a few steps further west: the routing engine puts the point above on
+// a street without a way to the stop next to it, and makes one walk 8 minutes.
+const HOME_PLACE = { name: "Home", lat: HOME_COORDINATES.lat, lon: 16.2626 };
 const TRIP_TAB = { name: "Trip", key: "trip" };
 
 // Distance threshold in kilometers
@@ -475,8 +477,8 @@ function TrainChips({ item, trains, onSelect }) {
       {matching.map(({ train, wait }) => {
         const name = extractTransportName(train.pr);
         const time = train.rt?.dlt || train.ti;
-        // under 3 minutes to change platforms is a gamble
-        const tight = wait < 3;
+        // the same limit as in the trip planner (backend/trip/changes.mjs)
+        const tight = wait <= 1;
         return (
           <button
             key={train.id}

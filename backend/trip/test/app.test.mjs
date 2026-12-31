@@ -335,3 +335,10 @@ test('a stop finder match that ignores half of the request is not taken', async 
   const { body } = await call({ from, text: "McDonald's Karlsplatz" }, { net });
   assert.equal(body.error, 'no_place');
 });
+
+test('an address without a name of its own is called by its street, not by its number', async () => {
+  const house = { name: '', display_name: '1, Stella-Klein-Löw-Weg, Viertel Zwei, Wien', lat: '48.2124', lon: '16.4174', address: { road: 'Stella-Klein-Löw-Weg', house_number: '1', suburb: 'Leopoldstadt' } };
+  const { body } = await call({ from, text: 'Stella-Klein-Löw-Weg 1' }, { net: world({ nominatim: () => json([house]) }) });
+  assert.equal(body.destination.name, 'Stella-Klein-Löw-Weg 1');
+  assert.equal(body.destination.detail, 'Leopoldstadt');
+});

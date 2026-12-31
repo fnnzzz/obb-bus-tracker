@@ -162,3 +162,172 @@ test('leave at: one block at that time', async () => {
   assert.equal(block.label, 'Leave at 19:00, today');
   assert.deepEqual(block.journeys.map((j) => j.departAt), [at(246)]);
 });
+
+// Home is next to Rodaun, where regional buses go to the station Liesing; only the ÖBB board knows them.
+const home = { lat: 48.1328, lon: 16.2627 };
+const LIESING = 'at:49:788';
+const clock = (minutes) => viennaDateTime(new Date(at(minutes))).time;
+const regionalBus = (line, depart, arrive) => ({ id: `${line}-${depart}`, pr: `Bus ${line}`, ti: clock(depart), ati: clock(arrive), da: '30.12.2026', rt: false });
+
+// `direct` answers for home, `fromLiesing` for the station, `buses` are on the board of Rodaun
+const network = ({ direct, fromLiesing = () => [], buses = [] }) => {
+  const asked = [];
+  const fetch = async (url) => {
+    const { host, searchParams: q } = new URL(url);
+    if (host === 'fahrplan.oebb.at') {
+      asked.push({ board: q.get('evaId'), time: q.get('time') });
+      if (buses instanceof Error) throw buses;
+      return { ok: true, text: async () => `journeysObj = ${JSON.stringify({ journey: q.get('evaId') === '001392389' ? buses : [] })}` };
+    }
+    const request = { origin: q.get('name_origin'), time: q.get('itdTime'), mode: q.get('itdTripDateTimeDepArr') };
+    asked.push(request);
+    const journeys = (request.origin === LIESING ? fromLiesing : direct)(request);
+    if (journeys instanceof Error) throw journeys;
+    return { ok: true, json: async () => ({ journeys }) };
+  };
+  return { fetch, asked };
+};
+const lines = (journey) => journey.legs.map((leg) => leg.line).filter(Boolean);
+
+test('from home, a regional bus and a train win when they arrive first', async () => {
+  const { fetch, asked } = network({
+    direct: () => [ride(4, 77)],
+    fromLiesing: () => [ride(16, 62, { line: 'S3' })],
+    buses: [regionalBus('259', 4, 12)],
+  });
+  const [first] = await planBlocks({ fetch, from: home, to, when: null, now });
+  assert.deepEqual(first.journeys.filter((j) => j.best).map(lines), [['259', 'S3']]);
+  assert.equal(first.journeys.length, 2);
+  // one look at each board for all three blocks, from half an hour back for late buses
+  assert.deepEqual(asked.filter((r) => r.board).map((r) => r.time), ['14:30', '14:30']);
+  assert.deepEqual(asked.filter((r) => r.origin === LIESING).map((r) => r.time).sort(), ['1510', '1540', '1610']);
+});
+
+test('away from Rodaun nothing more is asked', async () => {
+  const { fetch, asked } = network({ direct: () => [ride(4, 30)] });
+  await planBlocks({ fetch, from, to, when: null, now });
+  assert.equal(asked.length, 3);
+});
+
+test('without the board or the way on from Liesing the answer is the usual one', async () => {
+  const direct = () => [ride(65, 90)];
+  const usual = await planBlocks({ fetch: network({ direct }).fetch, from: home, to, when: null, now });
+  assert.deepEqual(usual[0].journeys.map(lines), [['60']]);
+  for (const broken of [{ buses: new Error('down') }, { buses: [regionalBus('259', 4, 12)], fromLiesing: () => new Error('down') }]) {
+    assert.deepEqual(await planBlocks({ fetch: network({ direct, ...broken }).fetch, from: home, to, when: null, now }), usual);
+  }
+});
+
+test('a block is saved by a regional bus when only the direct query fails', async () => {
+  const { fetch } = network({ direct: () => new Error('down'), fromLiesing: () => [ride(16, 62, { line: 'S3' })], buses: [regionalBus('259', 4, 12)] });
+  const [first] = await planBlocks({ fetch, from: home, to, when: null, now });
+  assert.deepEqual([first.failed, first.journeys.map(lines)], [false, [['259', 'S3']]]);
+});
+
+test('leave at: regional buses of that time count', async () => {
+  const { fetch, asked } = network({
+    direct: () => [ride(246, 320)],
+    fromLiesing: () => [ride(256, 300, { line: 'S3' })],
+    buses: [regionalBus('259', 244, 252)],
+  });
+  const [block] = await planBlocks({ fetch, from: home, to, when: { ...tonight, mode: 'depart' }, now });
+  assert.deepEqual(block.journeys.filter((j) => j.best).map(lines), [['259', 'S3']]);
+  assert.deepEqual(asked.filter((r) => r.board).map((r) => r.time), ['18:30', '18:30']);
+});
+
+test('arrive by: a later start by regional bus is offered', async () => {
+  const { fetch, asked } = network({
+    direct: ({ mode }) => (mode === 'dep' ? [ride(1, 70)] : [ride(160, 235)]),
+    fromLiesing: ({ mode }) => (mode === 'dep' ? [] : [ride(191, 237, { line: 'S3' })]),
+    buses: [regionalBus('259', 177, 186)],
+  });
+  const [block] = await planBlocks({ fetch, from: home, to, when: tonight, now });
+  assert.deepEqual(block.journeys.filter((j) => j.best).map(lines), [['259', 'S3']]);
+  // 150 minutes before 19:00, and half an hour back from now for the question about leaving now
+  assert.deepEqual([...new Set(asked.filter((r) => r.board).map((r) => r.time))].sort(), ['14:30', '16:30']);
+});
+
+test('arrive by: a regional bus that makes it is not called "cannot make"', async () => {
+  const soon = { date: '2026-12-30', time: '16:05', mode: 'arrive' };
+  const { fetch } = network({
+    direct: ({ mode }) => (mode === 'dep' ? [ride(4, 77)] : []),
+    fromLiesing: ({ mode }) => (mode === 'dep' ? [ride(16, 62, { line: 'S3' })] : []),
+    buses: [regionalBus('259', 4, 12)],
+  });
+  const [block] = await planBlocks({ fetch, from: home, to, when: soon, now });
+  assert.equal(block.label, 'Arrive by 16:05, today');
+  assert.deepEqual(block.journeys.map(lines), [['259', 'S3']]);
+});
+
+// two rides with the given minutes in between
+const changing = (depart, change, arrive) => {
+  const [first, second] = [ride(depart, depart + 10, { line: '60' }), ride(depart + 10 + change, arrive, { line: 'U4' })];
+  return { interchanges: 1, legs: [...first.legs, ...second.legs] };
+};
+const marked = (journey) => journey.legs.map((leg) => [leg.changeMin, leg.risky]);
+
+test('every ride after the first says how long there is to change, and up to one minute is a risk', () => {
+  assert.deepEqual(marked(normalise(changing(2, 1, 40))), [[undefined, undefined], [1, true]]);
+  assert.deepEqual(marked(normalise(changing(2, 2, 40))), [[undefined, undefined], [2, false]]);
+  // the connection is already lost: nothing better than no time at all
+  assert.deepEqual(marked(normalise(changing(2, -3, 40))), [[undefined, undefined], [0, true]]);
+});
+
+test('a walk between two rides is not time to change', () => {
+  const journey = changing(2, 6, 40);
+  const walk = { origin: { name: 'Wien B', departureTimePlanned: at(12) }, destination: { name: 'Wien C', arrivalTimePlanned: at(17) }, duration: 300, transportation: { product: { class: 99, name: 'footpath' } } };
+  journey.legs.splice(1, 0, walk);
+  assert.deepEqual(marked(normalise(journey))[2], [1, true]);
+});
+
+const chosen = async (...journeys) => {
+  const { fetch } = engine(() => journeys);
+  const [{ journeys: shown }] = await planBlocks({ fetch, from, to, when: null, now });
+  return shown.map((j) => [j.departAt, Boolean(j.best), j.legs.some((leg) => leg.risky)]);
+};
+
+test('a risky journey is never the best one, but is shown next to it when it would arrive earlier', async () => {
+  assert.deepEqual(await chosen(changing(3, 1, 40), ride(2, 50), ride(4, 55)), [[at(2), true, false], [at(3), false, true]]);
+});
+
+test('a risky journey that gains nothing gives its place to a safe one', async () => {
+  assert.deepEqual(await chosen(changing(1, 1, 52), ride(2, 50), ride(4, 55)), [[at(2), true, false], [at(4), false, false]]);
+});
+
+test('a risky journey with the very same times is not shown next to the safe one', async () => {
+  const same = { ...changing(2, 1, 50), interchanges: 0 };
+  assert.deepEqual(await chosen(same, ride(2, 50), ride(4, 55)), [[at(2), true, false], [at(4), false, false]]);
+});
+
+test('when every journey is risky, the best of them is still marked', async () => {
+  assert.deepEqual(await chosen(changing(3, 1, 40), changing(5, 0, 60)), [[at(3), true, true], [at(5), false, true]]);
+});
+
+test('the change from a regional bus to the train is marked like any other', async () => {
+  const { fetch } = network({ direct: () => [ride(4, 77)], fromLiesing: () => [ride(13, 62, { line: 'S3' })], buses: [regionalBus('255', 4, 12)] });
+  const [first] = await planBlocks({ fetch, from: home, to, when: null, now });
+  const over = first.journeys.find((j) => lines(j)[0] === '255');
+  assert.deepEqual(marked(over), [[undefined, undefined], [undefined, undefined], [1, true]]);
+  assert.equal(Boolean(over.best), false);
+});
+
+test('a risky journey does not set the arrival the safe ones are measured against', async () => {
+  assert.deepEqual((await chosen(ride(2, 50), ride(24, 52))).filter(([, best]) => best), [[at(24), true, false]]);
+  assert.deepEqual((await chosen(ride(2, 50), ride(24, 52), changing(3, 1, 40))).filter(([, best]) => best), [[at(24), true, false]]);
+});
+
+test('arrive by: buses alone do not prove that it cannot be made', async () => {
+  const { fetch } = network({
+    direct: ({ mode }) => (mode === 'dep' ? new Error('down') : []),
+    fromLiesing: ({ mode }) => (mode === 'dep' ? [ride(16, 62, { line: 'S3' })] : []),
+    buses: [regionalBus('259', 4, 12)],
+  });
+  const [block] = await planBlocks({ fetch, from: home, to, when: { date: '2026-12-30', time: '15:50', mode: 'arrive' }, now });
+  assert.equal(block.label, 'No journey found arriving by 15:50');
+});
+
+test('a ride without an arrival time says nothing about the change after it', () => {
+  const journey = changing(2, 5, 40);
+  delete journey.legs[0].destination.arrivalTimePlanned;
+  assert.deepEqual(marked(normalise(journey))[1], [undefined, undefined]);
+});

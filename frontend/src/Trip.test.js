@@ -561,6 +561,30 @@ test("the side by side view shows the journey the server calls best", async () =
   expect(cells[0]).toHaveTextContent("15:42");
 });
 
+test("warns about a change that may not work out, and says how long each change is", async () => {
+  signIn();
+  const leg = (line, departAt, arriveAt, extra) => ({ kind: "sbahn", line, from: "Liesing", to: "Stadlau", departAt, arriveAt, minutes: 10, delayMin: 0, ...extra });
+  const over = (changeMin, risky) =>
+    ride("2026-12-30T14:12:00Z", `2026-12-30T14:4${changeMin}:00Z`, {
+      legs: [leg("255", "2026-12-30T14:12:00Z", "2026-12-30T14:22:00Z"), leg("S3", "2026-12-30T14:23:00Z", "2026-12-30T14:40:00Z", { changeMin, risky })],
+    });
+  const block = (label, ...journeys) => ({ label, journeys, failed: false });
+  server([200, answer({ blocks: [block("Now", over(1, true)), block("In 30 min", over(4, false))] })]);
+  show();
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  const risky = await screen.findByRole("button", { name: /15:12 → 15:41/ });
+  const safe = screen.getByRole("button", { name: /15:12 → 15:44/ });
+  expect(risky).toHaveTextContent("Risky change: 1 min at Liesing");
+  expect(safe).not.toHaveTextContent(/risky/i);
+  const [nowCell, laterCell] = within(screen.getByRole("group", { name: "Compare" })).getAllByRole("button");
+  expect(nowCell).toHaveTextContent("risky change");
+  expect(laterCell).not.toHaveTextContent("risky");
+  fireEvent.click(risky);
+  expect(screen.getByText("Change: 1 min, risky")).toBeInTheDocument();
+  fireEvent.click(safe);
+  expect(screen.getByText("Change: 4 min")).toBeInTheDocument();
+});
+
 test("says how long is spent waiting on the way", async () => {
   signIn();
   const leg = (line, departAt, arriveAt) => ({ kind: "tram", line, from: "A", to: "B", departAt, arriveAt, minutes: 10, delayMin: 0 });

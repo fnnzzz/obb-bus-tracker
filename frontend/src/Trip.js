@@ -278,6 +278,7 @@ function Journey({ journey, colors, now }) {
   const rides = journey.legs.filter((leg) => leg.kind !== "walk");
   const late = Math.max(0, ...rides.map((leg) => leg.delayMin || 0));
   const wait = waiting(journey.legs);
+  const risky = rides.find((leg) => leg.risky);
   const faded = journey.cancelled || minutesUntil(journey.departAt, now) < 0;
   return (
     <div className={`rounded-lg bg-white text-gray-900 shadow ${faded ? "opacity-70" : ""}`}>
@@ -326,6 +327,12 @@ function Journey({ journey, colors, now }) {
             aria-hidden="true"
           />
         </span>
+        {risky && (
+          <span className="mt-1.5 flex items-center gap-1.5 rounded bg-amber-100 px-2 py-1 text-xs font-bold text-amber-800">
+            <ExclamationTriangleIcon className="h-4 w-4 flex-shrink-0" aria-hidden="true" />
+            <span className="min-w-0 break-words">{`Risky change: ${risky.changeMin} min at ${risky.from}`}</span>
+          </span>
+        )}
       </button>
       {open && (
         <ol className="space-y-2.5 border-t border-gray-100 px-4 py-3 text-sm">
@@ -339,6 +346,11 @@ function Journey({ journey, colors, now }) {
               <li key={index} className="flex gap-3">
                 <span className="w-11 flex-shrink-0 font-semibold tabular-nums">{time(leg.departAt)}</span>
                 <span className="min-w-0 flex-1">
+                  {leg.changeMin !== undefined && (
+                    <span className={`mb-0.5 block text-xs ${leg.risky ? "font-bold text-amber-700" : "text-gray-500"}`}>
+                      {`Change: ${leg.changeMin} min${leg.risky ? ", risky" : ""}`}
+                    </span>
+                  )}
                   <span className="flex items-baseline gap-2">
                     <LineBadge leg={leg} colors={colors} />
                     <span className="min-w-0 break-words">
@@ -375,6 +387,9 @@ const journeyKey = (journey) =>
 
 // the journey a block is judged by: the server marks it
 const best = (block) => block.journeys.find((journey) => journey.best) ?? block.journeys[0];
+
+// the server marks a change that may not work out
+const isRisky = (journey) => journey.legs.some((leg) => leg.risky);
 
 // minutes spent standing between one leg and the next
 const waiting = (legs) =>
@@ -416,8 +431,12 @@ function Glance({ blocks, onPick }) {
                 >
                   {duration(journey.minutes)}
                 </span>
-                <span className={`text-xs ${journey.cancelled ? "font-semibold text-red-300" : "text-gray-400"}`}>
-                  {journey.cancelled ? "cancelled" : changesText(journey.changes)}
+                <span
+                  className={`text-xs ${
+                    journey.cancelled ? "font-semibold text-red-300" : isRisky(journey) ? "font-semibold text-amber-300" : "text-gray-400"
+                  }`}
+                >
+                  {journey.cancelled ? "cancelled" : isRisky(journey) ? "risky change" : changesText(journey.changes)}
                 </span>
               </>
             ) : (
@@ -960,7 +979,7 @@ export default function Trip({ url, home, colors, active = true }) {
           {!result.timeUnderstood && <Notice>Time not understood, showing from now.</Notice>}
           {result.notice === "time_passed" && <Notice>That time has passed, showing from now.</Notice>}
           <Blocks blocks={result.blocks} colors={colors} now={now} />
-          <p className="text-center text-xs text-gray-500">Routes: Wiener Linien · Places: © OpenStreetMap</p>
+          <p className="text-center text-xs text-gray-500">Routes: Wiener Linien, ÖBB · Places: © OpenStreetMap</p>
         </div>
       )}
 

@@ -158,14 +158,15 @@ test("connections count from the real arrival of a late bus", async () => {
   const train = (id, ti) => departure(id, 20, { pr: "S 1", ti });
   mockBoards({
     "rodaun_bus-liesing": [departure("a", 5, { ati: "13:14", rt: { dlt: "13:12", dlm: "3" } })],
-    "liesing_bhf-hauptbahnhof": [train("s1", "13:16"), train("s2", "13:19"), train("s3", "13:27")],
+    "liesing_bhf-hauptbahnhof": [train("s1", "13:16"), train("s2", "13:18"), train("s3", "13:19")],
   });
   render(<App />);
   const row = within(await screen.findByTestId("departure-a"));
   expect(row.getByText("13:17")).toBeInTheDocument();
   expect(row.queryByLabelText(/at 13:16/)).not.toBeInTheDocument();
-  expect(row.getByLabelText("Show train S1 at 13:19, tight connection")).toBeInTheDocument();
-  expect(row.getByLabelText("Show train S1 at 13:27")).toBeInTheDocument();
+  // one minute to change is a risk, two are fine
+  expect(row.getByLabelText("Show train S1 at 13:18, tight connection")).toBeInTheDocument();
+  expect(row.getByLabelText("Show train S1 at 13:19")).toBeInTheDocument();
 });
 
 test("coming back after a while reloads the timetable", async () => {

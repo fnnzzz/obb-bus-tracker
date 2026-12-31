@@ -45,8 +45,8 @@ async function searchMap(fetch, text, signal, box = BOX, limit = 3) {
     const street = [address.road, address.house_number].filter(Boolean).join(' ');
     const area = address.suburb ?? address.city_district ?? address.town ?? address.village ?? address.city;
     return {
-      name: place.name || place.display_name.split(',')[0],
-      detail: [street, area?.replace(/^Katastralgemeinde\s+/, '')].filter(Boolean).join(', '),
+      name: place.name || street || place.display_name.split(',')[0], // a plain address has no name, and starts with its number
+      detail: [place.name && street, area?.replace(/^Katastralgemeinde\s+/, '')].filter(Boolean).join(', '),
       lat: Number(place.lat),
       lon: Number(place.lon),
     };
