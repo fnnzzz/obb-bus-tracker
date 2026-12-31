@@ -2,7 +2,7 @@
 // Never log sentences, transcripts or coordinates.
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { chips, dynamoStore, isOneOf } from './history.mjs';
-import { ModelError, extractTrip, transcribe } from './models.mjs';
+import { ModelError, extractTrip, lookUp, transcribe } from './models.mjs';
 import { findPlaces } from './places.mjs';
 import { RoutingError, planBlocks } from './routes.mjs';
 import { resolveWhen } from './when.mjs';
@@ -77,6 +77,23 @@ async function understand(heard, { fetch, key, now, places }) {
   }
 }
 
+// The function has 40 seconds: later than this there is no time left for the web (10), its address (5), the routes (8) and the places (2).
+const ONLINE_BEFORE_MS = 12000;
+
+// What the map does not know, such as an event or a nickname. Never worth more than "not found".
+async function findOnline(heard, place, { fetch, keys, now, started }) {
+  if (Date.now() - started > ONLINE_BEFORE_MS) return [];
+  try {
+    const online = await lookUp(fetch, keys.openaiKey, heard, place, now);
+    if (!online) return [];
+    const [spot] = await findPlaces(fetch, online.address, { deadlineMs: 5000 });
+    return spot ? [{ ...spot, name: online.name.trim().slice(0, 100), detail: online.address.trim().slice(0, 200) }] : [];
+  } catch (error) {
+    console.warn('web search failed:', error?.reason ?? error?.name);
+    return [];
+  }
+}
+
 async function offer(store, { places, remember, instead }, destination, now) {
   if (instead) await store.forget(instead);
   if (remember && !isOneOf(destination, places)) await store.visit(destination, now.getTime());
@@ -121,9 +138,10 @@ async function plan(request, context) {
     resolved = timed ? resolveWhen(timed, now) : { when: null };
     destination = places.find((p) => p.name === said?.savedPlace);
     if (!destination) {
-      const found = await findPlaces(fetch, said?.place || heard).catch(() => {
+      let found = await findPlaces(fetch, said?.place || heard).catch(() => {
         throw new TripError('routing', heard);
       });
+      if (!found.length && said) found = await findOnline(heard, said.place, context);
       if (!found.length) throw new TripError('no_place', heard);
       [destination, ...others] = found;
     }
@@ -146,7 +164,7 @@ export function createHandler({ fetch, readSecrets, store, storeTimeoutMs = 2000
       if (!passphrase) throw new TripError('not_configured');
       if (!timingSafeEqual(digest(event.headers?.['x-passphrase'] ?? ''), digest(passphrase))) throw new TripError('auth');
       request = readRequest(event);
-      const context = { fetch, keys, store, storeTimeoutMs, now: now() };
+      const context = { fetch, keys, store, storeTimeoutMs, now: now(), started };
       if (request.list) return reply(200, { places: await history(context, request, null) });
       return reply(200, await plan(request, context));
     } catch (error) {

@@ -42,3 +42,23 @@ test('rubbish from the model or the client is ignored', () => {
   assert.deepEqual(resolveWhen(null, now), { when: null });
   assert.equal(when(null, '19:00', 'whatever').when.mode, 'arrive');
 });
+
+// "на сьому": neither morning nor evening was said, so the next seven o'clock is meant
+const nextOf = (time, clock, date = null) => resolveWhen({ time, date, mode: 'arrive', dayHalf: 'unsaid' }, new Date(`2026-12-30T${clock}:00+01:00`)).when;
+
+test('a time without morning or evening is the one that comes next', () => {
+  assert.deepEqual(nextOf('07:00', '14:10'), { date: '2026-12-30', time: '19:00', mode: 'arrive' });
+  assert.deepEqual(nextOf('19:30', '06:10'), { date: '2026-12-30', time: '07:30', mode: 'arrive' });
+  assert.deepEqual(nextOf('19:00', '21:10'), { date: '2026-12-31', time: '07:00', mode: 'arrive' });
+  assert.deepEqual(nextOf('07:00', '14:10', '2026-12-30'), { date: '2026-12-30', time: '19:00', mode: 'arrive' });
+  assert.deepEqual(nextOf('12:00', '09:00'), { date: '2026-12-30', time: '12:00', mode: 'arrive' });
+});
+
+test('but never the middle of the night', () => {
+  assert.deepEqual(nextOf('02:00', '14:10'), { date: '2026-12-31', time: '14:00', mode: 'arrive' });
+  assert.deepEqual(nextOf('12:00', '21:00'), { date: '2026-12-31', time: '12:00', mode: 'arrive' });
+});
+
+test('for another day the likelier reading stays', () => {
+  assert.deepEqual(nextOf('08:00', '14:10', '2026-12-31'), { date: '2026-12-31', time: '08:00', mode: 'arrive' });
+});

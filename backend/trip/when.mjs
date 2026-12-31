@@ -23,12 +23,23 @@ export const nextDay = (date) => new Date(Date.parse(`${date}T12:00:00Z`) + 8640
 const isDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value ?? '') && !Number.isNaN(Date.parse(`${value}T12:00:00Z`));
 const isTime = (value) => /^([01]\d|2[0-3]):[0-5]\d$/.test(value ?? '');
 
+const WAKING_HOUR = 5; // nobody means the hours before
+
+// "at seven": the reading that comes next, of the morning and the evening one
+function nextReading(time, now) {
+  const [hour, minute] = time.split(':');
+  const clock = viennaDateTime(now).time;
+  const readings = [hour % 12, (hour % 12) + 12].filter((h) => h >= WAKING_HOUR).map((h) => `${String(h).padStart(2, '0')}:${minute}`);
+  return readings.find((reading) => reading > clock) ?? readings[0]; // all past: the first one tomorrow
+}
+
 // `when: null` means "leaving now": the answer then shows now, +30 and +60.
 export function resolveWhen(said, now) {
   const date = isDate(said?.date) ? said.date : null;
-  const time = isTime(said?.time) ? said.time : null;
   const mode = said?.mode === 'depart' ? 'depart' : 'arrive';
   const today = viennaDateTime(now).date;
+  let time = isTime(said?.time) ? said.time : null;
+  if (time && said.dayHalf === 'unsaid' && (!date || date === today)) time = nextReading(time, now);
 
   if (!time) {
     if (!date || date === today) return { when: null };

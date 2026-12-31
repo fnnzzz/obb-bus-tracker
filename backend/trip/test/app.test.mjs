@@ -123,6 +123,8 @@ test('speech is transcribed, understood and routed', async () => {
   assert.equal(upload.get('model'), 'whisper-large-v3');
   // the family speaks Ukrainian: guessing the language turns short requests into another one
   assert.equal(upload.get('language'), 'uk');
+  // German names in Ukrainian speech: the hint shows how they are written
+  assert.match(upload.get('prompt'), /Донауцентрум/);
   assert.equal(upload.get('file').name, 'speech.webm');
   const asked = JSON.parse(net.calls[1].init.body);
   assert.equal(asked.model, 'gpt-5.6-luna');
@@ -341,4 +343,54 @@ test('an address without a name of its own is called by its street, not by its n
   const { body } = await call({ from, text: 'Stella-Klein-Löw-Weg 1' }, { net: world({ nominatim: () => json([house]) }) });
   assert.equal(body.destination.name, 'Stella-Klein-Löw-Weg 1');
   assert.equal(body.destination.detail, 'Leopoldstadt');
+});
+
+// The map knows neither the event nor its name; the model finds the venue on the web, and the map its address.
+const onMap = (known) => (url) => json(Object.entries(known).filter(([text]) => new URL(url).searchParams.get('q') === text).map(([, place]) => place));
+const raimund = poi('Raimund Theater', 48.1926, 16.3432, 'Wallgasse');
+const found = (fields) => json({ output: [{ type: 'web_search_call' }, { type: 'message', content: [{ type: 'output_text', text: JSON.stringify(fields) }] }] });
+const isOnline = (init) => Boolean(JSON.parse(init.body).tools);
+const musical = (answer, known = { 'Wallgasse 18, 1060 Wien': raimund }) =>
+  world({ nominatim: onMap(known), responses: (url, init) => (isOnline(init) ? answer() : modelSays({ place: 'Phantom der Oper', time: '19:00' })) });
+const asksOnline = (net) => net.calls.filter((c) => c.name === 'responses' && isOnline(c.init));
+
+test('a place the map does not know is looked up on the web', async () => {
+  const net = musical(() => found({ name: 'Raimund Theater', address: 'Wallgasse 18, 1060 Wien' }));
+  const { status, body } = await call({ from, text: 'на мюзикл Фантом опери о сьомій' }, { net });
+  assert.equal(status, 200);
+  assert.deepEqual([body.destination.name, body.destination.detail, body.destination.lat], ['Raimund Theater', 'Wallgasse 18, 1060 Wien', 48.1926]);
+  assert.deepEqual(body.when, { date: '2026-12-30', time: '19:00', mode: 'arrive' });
+  const [{ init }] = asksOnline(net);
+  const asked = JSON.parse(init.body);
+  assert.equal(asked.tools[0].type, 'web_search');
+  assert.equal(asked.store, false);
+  assert.ok(init.body.includes('Фантом опери'));
+  assert.ok(!init.body.includes('48.2'), 'no coordinates leave');
+});
+
+test('the web is not asked when the map knows the place', async () => {
+  const net = world();
+  await call({ from, text: 'Apollo Kino' }, { net });
+  assert.equal(asksOnline(net).length, 0);
+});
+
+test('a web search that fails, or is not sure, leaves the place not found', async () => {
+  const answers = [
+    () => found({ name: null, address: null }),
+    () => json({ output: [] }),
+    () => json({ error: { code: 'project_spend_limit_exceeded' } }, 429),
+    () => { throw new Error('timeout'); },
+    () => found({ name: 'Raimund Theater', address: 'Nowhere 1' }),
+  ];
+  for (const answer of answers) {
+    const { status, body } = await call({ from, text: 'на мюзикл' }, { net: musical(answer) });
+    assert.deepEqual([status, body.error, body.heard], [404, 'no_place', 'на мюзикл']);
+  }
+});
+
+test('without a model answer there is nothing to look up', async () => {
+  const net = world({ nominatim: () => json([]), responses: () => json({ error: {} }, 500) });
+  const { status } = await call({ from, text: 'на мюзикл' }, { net });
+  assert.equal(status, 404);
+  assert.equal(asksOnline(net).length, 0);
 });

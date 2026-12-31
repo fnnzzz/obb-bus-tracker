@@ -89,8 +89,8 @@ export async function findPlaces(fetch, text, options) {
   return found.map((place) => ({ ...place, name: place.name.slice(0, 100) }));
 }
 
-async function search(fetch, text, { pause = politePause } = {}) {
-  const signal = AbortSignal.timeout(SEARCH_DEADLINE_MS);
+async function search(fetch, text, { pause = politePause, deadlineMs = SEARCH_DEADLINE_MS } = {}) {
+  const signal = AbortSignal.timeout(deadlineMs);
   const mapped = await searchMap(fetch, text, signal).catch(() => null);
   if (mapped?.length) return mapped;
   const stops = await searchStops(fetch, text, signal).catch(() => null);
