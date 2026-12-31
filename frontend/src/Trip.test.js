@@ -966,3 +966,62 @@ describe("inside the app", () => {
     delete global.navigator.geolocation;
   });
 });
+
+const type = async (text) => {
+  const input = screen.getByLabelText("Where to");
+  fireEvent.focus(input);
+  fireEvent.change(input, { target: { value: text } });
+  await flush();
+  return input;
+};
+const suggested = () => {
+  const list = screen.queryByRole("list", { name: "Stops" });
+  return list ? within(list).getAllByRole("button").map((button) => button.textContent) : [];
+};
+
+test("suggests stops while typing, and a tap on one asks for it right away", async () => {
+  signIn();
+  server([200, answer()]);
+  show();
+  await type("karlspl");
+  await waitFor(() => expect(suggested()[0]).toBe("Karlsplatz"));
+  fireEvent.click(screen.getByRole("button", { name: "Karlsplatz" }));
+  expect(suggested()).toEqual([]);
+  await screen.findByText("Apollo");
+  expect(sent().text).toBeUndefined();
+  expect(sent().to).toMatchObject({ name: "Karlsplatz", detail: "Stop" });
+  expect(sent().to.lat).toBeCloseTo(48.2, 1);
+  expect(sent().remember).toBe(true);
+});
+
+test("suggestions never replace what was typed", async () => {
+  signIn();
+  server([200, answer()]);
+  show();
+  const input = await type("Karlspl");
+  await waitFor(() => expect(suggested()).not.toEqual([]));
+  expect(input).toHaveValue("Karlspl");
+  fireEvent.submit(input);
+  expect(suggested()).toEqual([]);
+  await screen.findByText("Apollo");
+  expect(sent().text).toBe("Karlspl");
+  expect(sent().to).toBeUndefined();
+});
+
+test("no suggestions for an address, after leaving the field, or for what was spoken", async () => {
+  signIn();
+  server([200, answer({ heard: "Karlsplatz" })]);
+  show();
+  await type("Karlspl");
+  await waitFor(() => expect(suggested()).not.toEqual([]));
+  const input = await type("Karlsplatz 1");
+  expect(suggested()).toEqual([]);
+  await type("Karlspl");
+  expect(suggested()).not.toEqual([]);
+  fireEvent.blur(input);
+  expect(suggested()).toEqual([]);
+  // the answer writes what was heard into the field
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  await waitFor(() => expect(input).toHaveValue("Karlsplatz"));
+  expect(suggested()).toEqual([]);
+});

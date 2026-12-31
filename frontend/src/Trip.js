@@ -7,11 +7,13 @@ import {
   ExclamationTriangleIcon,
   HomeIcon,
   LockClosedIcon,
+  MapPinIcon,
   MicrophoneIcon,
   StarIcon,
   XMarkIcon,
 } from "@heroicons/react/20/solid";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { suggestStops } from "./stops";
 import TimeSheet, { whenLabel } from "./TimeSheet";
 
 const PASS_KEY = "obb.trip.pass";
@@ -553,6 +555,10 @@ export default function Trip({ url, home, colors, active = true }) {
   });
   const [draft, setDraft] = useState("");
   const [text, setText] = useState("");
+  // the list of stops is loaded with the first touch of the field; until then, or without it, nothing is suggested
+  const [stops, setStops] = useState(null);
+  const [typing, setTyping] = useState(false);
+  const input = useRef(null);
   const [places, setPlaces] = useState(storedPlaces);
   const [fromHere, setFromHere] = useState(false);
   const [locating, setLocating] = useState(false);
@@ -752,6 +758,11 @@ export default function Trip({ url, home, colors, active = true }) {
     );
   }
 
+  const suggestions = typing && !sending && stops ? suggestStops(text, stops) : [];
+  const loadStops = () => {
+    if (!stops) import("./stops.json").then((list) => setStops(list.default)).catch(() => {});
+  };
+
   const destination = result?.destination;
   const recording = mic.state === "recording";
   // two branches of one chain are told apart by their street
@@ -819,21 +830,32 @@ export default function Trip({ url, home, colors, active = true }) {
           </div>
         </div>
         <form
-          className="mt-2 flex items-center gap-2"
+          className="relative mt-2 flex items-center gap-2"
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setTyping(false);
+          }}
           onSubmit={(event) => {
             event.preventDefault();
+            setTyping(false);
             if (text.trim()) ask({ text: text.trim() });
           }}
         >
           <span className={rowLabel}>To</span>
           <div className="relative flex min-w-0 flex-1">
             <input
+              ref={input}
               aria-label="Where to"
               placeholder="Where to?"
               enterKeyHint="go"
               maxLength={300}
               value={text}
-              onChange={(event) => setText(event.target.value)}
+              autoComplete="off"
+              onFocus={loadStops}
+              onChange={(event) => {
+                setText(event.target.value);
+                setTyping(true);
+              }}
+              onKeyDown={(event) => event.key === "Escape" && setTyping(false)}
               className={`${field} ${text ? "pr-11" : ""}`}
             />
             {text && (
@@ -853,6 +875,34 @@ export default function Trip({ url, home, colors, active = true }) {
           <button type="submit" disabled={sending} aria-label="Go" className={`${action} flex-shrink-0 px-3`}>
             <ArrowRightIcon className="h-5 w-5" aria-hidden="true" />
           </button>
+          {suggestions.length > 0 && (
+            // over what is below, so that nothing moves while typing
+            <ul
+              aria-label="Stops"
+              className="absolute inset-x-0 top-full z-20 mt-1 divide-y divide-gray-700 overflow-hidden rounded-lg border border-gray-600 bg-gray-900 shadow-xl"
+            >
+              {suggestions.map((stop) => (
+                <li key={`${stop.name}${stop.lat}`}>
+                  <button
+                    type="button"
+                    // the field must not lose the focus before the tap counts
+                    onPointerDown={(event) => event.preventDefault()}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      setText(stop.name);
+                      setTyping(false);
+                      input.current?.blur();
+                      ask({ to: { ...stop, detail: "Stop" } });
+                    }}
+                    className={`flex min-h-[2.75rem] w-full items-center gap-2 px-3 py-2 text-left text-sm text-white active:bg-gray-700 ${focus}`}
+                  >
+                    <MapPinIcon className="h-4 w-4 flex-shrink-0 text-gray-400" aria-hidden="true" />
+                    <span className="min-w-0 break-words">{stop.name}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </form>
         <div className="mt-2 flex items-center gap-2">
           <span className={rowLabel}>When</span>
@@ -979,7 +1029,7 @@ export default function Trip({ url, home, colors, active = true }) {
           {!result.timeUnderstood && <Notice>Time not understood, showing from now.</Notice>}
           {result.notice === "time_passed" && <Notice>That time has passed, showing from now.</Notice>}
           <Blocks blocks={result.blocks} colors={colors} now={now} />
-          <p className="text-center text-xs text-gray-500">Routes: Wiener Linien, ÖBB · Places: © OpenStreetMap</p>
+          <p className="text-center text-xs text-gray-500">Routes: Wiener Linien, ÖBB · Places: © OpenStreetMap · Stops: Stadt Wien, data.wien.gv.at</p>
         </div>
       )}
 
