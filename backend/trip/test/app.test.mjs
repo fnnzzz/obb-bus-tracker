@@ -34,8 +34,8 @@ const world = (overrides = {}) => {
   return { fetch, calls, names: () => calls.map((c) => c.name) };
 };
 
-const call = async (body, { net = world(), keys = secrets, passphrase = secrets.passphrase, method = 'POST', raw, store, storeTimeoutMs } = {}) => {
-  const handler = createHandler({ fetch: net.fetch, readSecrets: async () => keys, now: () => now, store, storeTimeoutMs });
+const call = async (body, { net = world(), keys = secrets, passphrase = secrets.passphrase, method = 'POST', raw, store, storeTimeoutMs, onlineBeforeMs } = {}) => {
+  const handler = createHandler({ fetch: net.fetch, readSecrets: async () => keys, now: () => now, store, storeTimeoutMs, onlineBeforeMs });
   const response = await handler({ requestContext: { http: { method } }, headers: { 'x-passphrase': passphrase }, body: raw ?? JSON.stringify(body) });
   return { status: response.statusCode, body: JSON.parse(response.body), net };
 };
@@ -393,4 +393,14 @@ test('without a model answer there is nothing to look up', async () => {
   const { status } = await call({ from, text: 'на мюзикл' }, { net });
   assert.equal(status, 404);
   assert.equal(asksOnline(net).length, 0);
+});
+
+test('the web is not asked when too little time is left for it', async () => {
+  const net = musical(() => found({ name: 'Raimund Theater', address: 'Wallgasse 18, 1060 Wien' }));
+  let status;
+  const log = await logged(async () => { ({ status } = await call({ from, text: 'на мюзикл' }, { net, onlineBeforeMs: -1 })); });
+  assert.equal(status, 404);
+  assert.equal(asksOnline(net).length, 0);
+  assert.match(log, /web search skipped/);
+  assert.ok(!log.includes('мюзикл'));
 });

@@ -40,6 +40,8 @@ test("offers four at most, each with a place in or around Vienna", () => {
   expect(found).toHaveLength(4);
   for (const [name, lat, lon] of stops) {
     expect(name).toBe(name.trim());
+    // "(AST)..." are places an on-call taxi stops at
+    expect(name).not.toMatch(/^\(/);
     expect(lat > 47.7 && lat < 48.45 && lon > 16 && lon < 16.8).toBe(true);
   }
 });

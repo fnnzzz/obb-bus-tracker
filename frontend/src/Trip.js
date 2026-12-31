@@ -660,7 +660,10 @@ export default function Trip({ url, home, colors, active = true }) {
       status = response.status;
       const data = await response.json();
       if (turn !== latest.current) return;
-      if (data.heard) setText(data.heard);
+      if (data.heard) {
+        setText(data.heard);
+        setTyping(false);
+      }
       if (!response.ok) {
         if (data.error === "auth") {
           store(PASS_KEY, null);

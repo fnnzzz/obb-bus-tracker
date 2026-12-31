@@ -25,6 +25,8 @@ for (const line of lines) {
   const [, text, , , lon, lat] = line.split(";");
   const name = text.trim().replace(/^Bhf\. ([^,]+)/, "$1 Bahnhof");
   const [y, x] = [lat, lon].map((value) => Math.round(Number(value) * 10000) / 10000);
+  // "(AST)..." are places an on-call taxi stops at
+  if (name.startsWith("(")) continue;
   // a few have a position far away from the city
   if (y > 47.9 && y < 48.45 && x > 16 && x < 16.8 && !stops.has(name)) stops.set(name, [name, y, x]);
 }

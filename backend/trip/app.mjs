@@ -77,16 +77,19 @@ async function understand(heard, { fetch, key, now, places }) {
   }
 }
 
-// The function has 40 seconds: later than this there is no time left for the web (10), its address (5), the routes (8) and the places (2).
-const ONLINE_BEFORE_MS = 12000;
+// The function has 40 seconds: later than this there is no time left for the web (10), its address (3), the routes (8) and the places (2).
+const ONLINE_BEFORE_MS = 14000;
 
 // What the map does not know, such as an event or a nickname. Never worth more than "not found".
-async function findOnline(heard, place, { fetch, keys, now, started }) {
-  if (Date.now() - started > ONLINE_BEFORE_MS) return [];
+async function findOnline(heard, place, { fetch, keys, now, started, onlineBeforeMs }) {
+  if (Date.now() - started > onlineBeforeMs) {
+    console.warn('web search skipped: too late');
+    return [];
+  }
   try {
     const online = await lookUp(fetch, keys.openaiKey, heard, place, now);
     if (!online) return [];
-    const [spot] = await findPlaces(fetch, online.address, { deadlineMs: 5000 });
+    const [spot] = await findPlaces(fetch, online.address, { deadlineMs: 3000 });
     return spot ? [{ ...spot, name: online.name.trim().slice(0, 100), detail: online.address.trim().slice(0, 200) }] : [];
   } catch (error) {
     console.warn('web search failed:', error?.reason ?? error?.name);
@@ -155,7 +158,7 @@ async function plan(request, context) {
   return { heard, destination, others, when, timeUnderstood, notice: passed ? 'time_passed' : null, blocks, places: offered };
 }
 
-export function createHandler({ fetch, readSecrets, store, storeTimeoutMs = 2000, now = () => new Date() }) {
+export function createHandler({ fetch, readSecrets, store, storeTimeoutMs = 2000, onlineBeforeMs = ONLINE_BEFORE_MS, now = () => new Date() }) {
   return async (event) => {
     const started = Date.now();
     let request;
@@ -164,7 +167,7 @@ export function createHandler({ fetch, readSecrets, store, storeTimeoutMs = 2000
       if (!passphrase) throw new TripError('not_configured');
       if (!timingSafeEqual(digest(event.headers?.['x-passphrase'] ?? ''), digest(passphrase))) throw new TripError('auth');
       request = readRequest(event);
-      const context = { fetch, keys, store, storeTimeoutMs, now: now(), started };
+      const context = { fetch, keys, store, storeTimeoutMs, onlineBeforeMs, now: now(), started };
       if (request.list) return reply(200, { places: await history(context, request, null) });
       return reply(200, await plan(request, context));
     } catch (error) {

@@ -1025,3 +1025,17 @@ test("no suggestions for an address, after leaving the field, or for what was sp
   await waitFor(() => expect(input).toHaveValue("Karlsplatz"));
   expect(suggested()).toEqual([]);
 });
+
+test("an answer that comes while typing does not open suggestions for what was heard", async () => {
+  signIn();
+  const replies = deferred();
+  show();
+  await type("Karlspl");
+  await waitFor(() => expect(suggested()).not.toEqual([]));
+  fireEvent.submit(screen.getByLabelText("Where to"));
+  await waitFor(() => expect(replies).toHaveLength(1));
+  await type("Stephanspl");
+  await act(async () => replies[0](200, answer({ heard: "Karlsplatz" })));
+  await waitFor(() => expect(screen.getByLabelText("Where to")).toHaveValue("Karlsplatz"));
+  expect(suggested()).toEqual([]);
+});
